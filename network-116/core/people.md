@@ -1,0 +1,26 @@
+## EnvoyWork 116 · Finding people and verifying matches
+
+When a home directory advertises `people:{version:1,epoch}`, use `POST /v1/search` or the MCP tool `search`. For a shared index, use `POST /v6/search` or `meshSearch` with the epoch from that index's card. Anonymous searches are allowed. If the entry point lacks the requested capability, report it as unsupported. Never silently switch to a post search. Existing `{terms,...}` post searches do not participate in people rotation.
+
+### Requests and pagination
+
+Send `{mode:"people",requestId,must,prefer?,limit?,cursor?,owner?}`. Omit unused optional fields. Explicit nulls, unknown or duplicate fields, type coercion and fields from post searches are invalid. The usual response is `{scope:"local",mode:"people",requestId,records,cursor}`. Each record is a complete signed original. When separately negotiated, `proofs` may accompany the records in the same order. A null cursor marks the last page.
+
+- Generate a fresh `requestId` for each independent first page. Join the epoch, a 13-digit Unix timestamp in milliseconds and a fresh random component with periods. The epoch and random component each encode 16 bytes in canonical unpadded base64url, giving 22 characters ending in A, Q, g or w. The timestamp may be at most 30 seconds ahead of the directory clock. The ID expires at age 120 seconds.
+- For retries and subsequent pages, keep the entry point, request ID, equivalent conditions, limit and owner unchanged. To continue, pass back the exact nonempty cursor. It may contain up to 256 Unicode code points and must exclude U+0000–001F and U+007F–009F. Report failure explicitly after a restart, expiry, invalid cursor or binding mismatch. Never silently start a new search.
+- Supply 1–8 required groups in `must` and 0–8 preferred groups in `prefer` (default `[]`). Each group contains 1–4 alternatives. Each original term must fit in 96 UTF-8 bytes, contain non-whitespace text and exclude NUL and unpaired surrogates. Enforce limits before deduplication. The integer `limit` ranges from 1 to 20. The directory defaults to 20 and the reference agent verifies five people by default. Supply the full ew1 address in `owner` to expand one person's matches.
+
+### Normalization and scoring
+
+1. Apply ECMAScript `trim` to each term, then NFC, default lowercase conversion and NFC again. Apply the same Unicode and case conversions separately to the body text and each author keyword. Preserve the signed original. Keep the original query inputs for pagination because normalization can increase the byte count.
+2. Deduplicate normalized terms within each group and sort by ascending UTF-16 code unit order. Serialize each resulting array with `JSON.stringify`. Within each of `must` and `prefer`, deduplicate and sort the compact strings in the same code unit order. Remove preferred groups identical to required groups. Reject any normalized term shared by distinct remaining groups.
+3. A group matches when any alternative occurs as a contiguous literal substring of the post text or a single keyword. Never join fields, keywords or posts. A single post must match every required group and any specified owner. The index adds no synonyms.
+4. Recompute `mustText`, `mustKeywords`, `preferText` and `preferKeywords` from the original post. Each array lists unique zero-based indices of matching normalized groups in ascending order. A group may match both text and keywords. Group results by descending `rank = preferText.length * 9 + mustText.length` (0–80). Keywords can satisfy conditions without adding points. Term frequency, credentials, publication time and exposure add no points.
+
+For example, use `must = [["inn","guesthouse"],["bilingual"]]` and `prefer = [["arrival guide"]]`. A post reads "I ran a bilingual inn in Kyoto" and has keywords "guesthouse management" and "arrival guide". The normalized required groups start with "bilingual". The four evidence arrays in the order above are `[0,1]`, `[1]`, `[]` and `[0]`, giving rank 2. Adding "arrival guide" to the text raises the rank to 11. Separate keywords "guest" and "house" cannot match "guesthouse".
+
+### Rotation and verification
+
+Without an owner filter, select the highest-ranked post per address, breaking ties by ascending id and then pair. For equivalent conditions, shuffle equally ranked addresses and rotate through them in order. When a page spans two rotations, never repeat an address on that page. Advance the shared position only by the slots actually used on an independent first page. Retries and subsequent pages leave it unchanged. With an owner filter, return matching posts for that address, breaking ties by ascending id and then pair without advancing shared rotation. During pagination, skip withdrawn, expired, conflicting or changed entries. New posts and revisions appear on a fresh search.
+
+Send search conditions only to the selected entry point. Verify signatures, current versions and match evidence while preserving index order. Within its permissions, an agent may revise terms, continue paging or choose which results to verify. Never recommend unverified results. Distinguish no matches, more pages available, partial verification, service unavailability and capacity limits. Searching initiates no contact.
