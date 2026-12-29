@@ -14,14 +14,17 @@ const singleFormat = 1;
 const pairFormat = 3;
 const meshFormat = 6;
 const guardedFormat = 7;
+const portableFormat = 11;
+const hasNodeKey = format => format === meshFormat || format === portableFormat;
 const pageSize = 4096;
 const maxPages = 2_097_152;
 const reservePages = 16_384;
+const reservedWithdrawals = 8192;
 export const activeLimit = 150_000;
 export const retainedLimit = 1_000_000;
 
 // Existing files compare their exact table definitions on open. Only the
-// new independent multi-group file adds the original pair to the post key.
+// mesh format adds the original pair to the post key.
 const catalogSchema = mesh => [
   `CREATE TABLE catalog (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -85,8 +88,7 @@ const binding = `CREATE TABLE witness (
     stamp TEXT NOT NULL CHECK(length(stamp)=22)
   ) STRICT`;
 
-const meshSchema = [
-  ...catalogSchema(true),
+const nodeSchema = [
   `CREATE TABLE node (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     key TEXT NOT NULL,
@@ -104,8 +106,12 @@ const meshSchema = [
   ) STRICT, WITHOUT ROWID`,
 ];
 
+const meshSchema = [...catalogSchema(true), ...nodeSchema];
+const portableSchema = [...schema, ...nodeSchema];
+
 function tables(format) {
   if (format === meshFormat) return meshSchema;
+  if (format === portableFormat) return portableSchema;
   if (format === guardedFormat) return [...pairSchema, binding];
   return format === pairFormat ? pairSchema : schema;
 }
@@ -146,7 +152,7 @@ function checkFiles(path, expected, format) {
   ensure(file && file.dev === expected.dev && file.ino === expected.ino);
   ensure(!inspect(path + '-wal') && !inspect(path + '-shm'));
   const journal = inspect(path + '-journal');
-  if (format === meshFormat) {
+  if (hasNodeKey(format)) {
     for (const current of [file, journal]) {
       if (current) ensure(current.uid === process.geteuid() && (current.mode & 0o7777) === 0o600);
     }
@@ -154,7 +160,7 @@ function checkFiles(path, expected, format) {
 }
 
 function prepareFile(path, format, existingOnly) {
-  if (format === meshFormat && typeof process.geteuid !== 'function') refuse('UNSUPPORTED');
+  if (hasNodeKey(format) && typeof process.geteuid !== 'function') refuse('UNSUPPORTED');
   const existing = inspect(path);
   if (existing) {
     // Check the format marker before SQLite can recover a journal or create
@@ -259,7 +265,7 @@ function checkFormat(db, format, pair) {
     ensure(!db.prepare('PRAGMA foreign_key_check').get());
   }
   db.exec("INSERT INTO hits(hits) VALUES('integrity-check')");
-  return format === meshFormat ? loadNode(db) : identity;
+  return hasNodeKey(format) ? loadNode(db) : identity;
 }
 
 export function pageUsage(sql) {
@@ -284,7 +290,13 @@ export function checkReserve(sql) {
   return usedPages;
 }
 
-export function openStore(input, pair, mesh = false, existingOnly = false, witness) {
+// A withdrawal may arrive before the post. Existing IDs never need a new slot.
+export function checkNewId(retained, state) {
+  const reserve = state === 'withdrawn' ? reservedWithdrawals : 0;
+  if (retained >= retainedLimit + reserve) refuse('CAPACITY');
+}
+
+export function openStore(input, { pair, index, existing: existingOnly = false, witness }) {
   if (typeof input !== 'string' || !input.trim() || input.includes('\0') || /^file:/i.test(input)
       || typeof existingOnly !== 'boolean' || (existingOnly && input === ':memory:')
       || (input !== ':memory:' && /^:memory:/i.test(input))
@@ -292,14 +304,15 @@ export function openStore(input, pair, mesh = false, existingOnly = false, witne
     refuse('INVALID_INPUT');
   }
   const memory = input === ':memory:';
-  ensure(!mesh || !pair);
+  ensure(index === undefined || (!pair && (index === 'mesh' || index === 'portable')));
   ensure(!witness || pair);
-  const format = witness ? guardedFormat : mesh ? meshFormat : pair ? pairFormat : singleFormat;
+  const format = index === 'portable' ? portableFormat : index === 'mesh' ? meshFormat
+    : witness ? guardedFormat : pair ? pairFormat : singleFormat;
   const path = memory ? input : resolve(input);
   const { file, fresh } = memory ? { fresh: true } : prepareFile(path, format, existingOnly);
   // Forbid SQLite itself from creating a replacement if a checked file
   // disappears between the header inspection and sqlite3_open_v2.
-  const target = (mesh || existingOnly || witness) && !memory ? pathToFileURL(path).href + '?mode=rw' : path;
+  const target = (index || existingOnly || witness) && !memory ? pathToFileURL(path).href + '?mode=rw' : path;
   const db = new DatabaseSync(target, { timeout: 100 });
   try {
     db.exec(`PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;
@@ -345,10 +358,10 @@ export function openStore(input, pair, mesh = false, existingOnly = false, witne
           ensure(sql('PRAGMA user_version').get().user_version === guardedFormat);
           checkWitness(sql, witness);
         }
-        if (mesh) ensure(sql('SELECT 1 FROM node WHERE key=? AND epoch=?').get(identity.key, epoch));
+        if (index) ensure(sql('SELECT 1 FROM node WHERE key=? AND epoch=?').get(identity.key, epoch));
         const catalog = sql('SELECT * FROM catalog WHERE singleton=1').get();
         ensure(catalog);
-        const result = run(sql, catalog, mesh ? identity.privateKey : undefined);
+        const result = run(sql, catalog, index ? identity.privateKey : undefined);
         if (!memory) checkFiles(path, file, format);
         db.exec('COMMIT');
         return result;
@@ -360,9 +373,9 @@ export function openStore(input, pair, mesh = false, existingOnly = false, witne
 
     function close() {
       if (db.isOpen) db.close();
-      if (mesh) identity.privateKey = null;
+      if (index) identity.privateKey = null;
     }
-    return { transaction, close, epoch, nodeKey: mesh ? identity.key : null };
+    return { transaction, close, epoch, index, nodeKey: index ? identity.key : null };
   } catch (error) {
     db.close();
     throw error;

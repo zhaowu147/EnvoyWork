@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createOwner, pairId, signPost } from '../../core/index.mjs';
 import { signCard } from '../../core/mesh.mjs';
-import { startMesh } from '../index.mjs';
+import { startMesh, startPortable } from '../index.mjs';
 
 export const local = 'http://127.0.0.1:1';
 export const peer = 'http://127.0.0.1:2';
@@ -61,26 +61,31 @@ export function feed() {
   };
 }
 
-export async function server(t) {
+export async function server(t, { portable = false } = {}) {
   const source = feed();
   const index = indexFixture();
+  const infoPath = portable ? '/v11/info' : manifest;
+  const changesPath = portable ? '/v11/changes' : '/v6/changes';
+  const start = portable ? startPortable : startMesh;
   let signer = createOwner();
   const people = epoch();
   const f = {
     source, index, gets: 0, unexpected: 0, workers: [],
     rotate() { signer = createOwner(); },
     answer(input) { return source.changes(input); },
-    info() {
+    info(lifetime = 300_000) {
       const now = Date.now();
       const card = signCard({
-        v: 1, node: f.node, key: signer.owner, at: now, until: now + 300_000,
+        v: 1, node: f.node, key: signer.owner, at: now, until: now + lifetime,
         epoch: people, mailKey: null, peer: null, neighbors: f.hints ?? [],
       }, signer.privateKey);
+      if (portable) return { network: 'EnvoyWork', version: '116',
+        node: f.node, portable: { version: 1, card } };
       return { network: 'EnvoyWork', version: '116', phase: 1, scope: 'local',
         node: f.node, mesh: { version: 1, card }, expiresAt: now + 300_000 };
     },
     start(options) {
-      const worker = startMesh({ index, origin: local, neighbors: [f.node], ...options });
+      const worker = start({ index, origin: local, neighbors: [f.node], ...options });
       f.workers.push(worker);
       return worker;
     },
@@ -90,10 +95,10 @@ export async function server(t) {
     const chunks = [];
     for await (const data of req) chunks.push(data);
     let value;
-    if (req.url === manifest && req.method === 'GET' && !chunks.length) {
+    if (req.url === infoPath && req.method === 'GET' && !chunks.length) {
       f.gets++;
       value = f.describe ? f.describe(res) : f.info();
-    } else if (req.url === '/v6/changes' && req.method === 'POST') {
+    } else if (req.url === changesPath && req.method === 'POST') {
       value = f.answer(JSON.parse(Buffer.concat(chunks).toString('utf8')), res);
     } else {
       f.unexpected++;

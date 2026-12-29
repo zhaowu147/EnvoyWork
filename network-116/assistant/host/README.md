@@ -14,11 +14,14 @@ All methods can be awaited. An application can use its own signing service and t
 | `identity()` | Return `{state:'new'}` or `{state:'ready',owner}`. Throw if the state cannot be determined. |
 | `ensureOwner()` | Call after approval. Within one transaction, generate and persist the first address or reuse the verified address. Return the address string. |
 | `sign(body)` | Sign a publication, edit or withdrawal with the existing address and return `{body,signature}`. This method never creates an identity or exports a key. |
+| `signPortable(body)` | Use the same local address in the separate [portable signature domain](../../core/portable.md). Reject legacy formats, expired publications, other owners, operator fields and contact routes. This capability cannot create an address or send a record. |
 | `get(node,id)`, `list(node)` | Isolate records by exact directory origin and post ID. A single read returns `null` or `{revision,value}`. Listing returns `[{id,revision,value}]` for that directory. Each value is an independent copy. |
 | `put(node,id,revision,value)` | Pass 0 on first write and the last observed revision on update. Success increments the revision and returns `{revision,value}`. Only one concurrent write against the same revision can succeed. The other raises `CONFLICT` and must reread the record. Local revisions are independent of network post versions. |
 | `close()` | Repeated calls are safe. Other methods fail after closure. |
 
 For example, two authorized assistants can open the same store and obtain one address. The first can save the signed original and exit. The second can reopen the store and verify the operation by its original ID. A different directory with no records has an empty list.
+
+The [portable publisher](../portable/README.md) reserves `https://portable.invalid` as a local journal partition shared across its approved carriers. This key is never dialed or included in a signature. It uses the existing revision and capacity limits with one row per portable post ID. An unexpected record format stops the operation. Keep the original file for recovery. Reading a public page requires no signing authority or host storage.
 
 Stop if the host cannot establish that a user is new, storage is missing, corrupt or incompatible, the key does not match the address, the caller lacks authority, the store is full, persistence fails or another writer wins. Preserve pending operations. Never change identities or continue sending to work around a failure.
 

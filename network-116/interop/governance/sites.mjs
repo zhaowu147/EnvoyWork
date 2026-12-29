@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { mkdirSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { forwardTimeout, socketTimeoutMs } from '../mesh-timeout.mjs';
 
 async function bytes(stream, limit) {
   const chunks = [];
@@ -42,7 +43,7 @@ async function relay(site, req, res) {
 
   const forward = request({
     hostname: '127.0.0.1', port: site.port, path: req.url, method: req.method,
-    headers: req.headers, agent: false, signal: AbortSignal.timeout(9000),
+    headers: req.headers, agent: false, signal: AbortSignal.timeout(forwardTimeout(req, res, body)),
   });
   forward.on('error', () => res.destroy());
   res.on('close', () => forward.destroy());
@@ -72,7 +73,7 @@ export async function openSite(stack, root, name, signal) {
     relay(site, req, res).catch(() => res.destroy());
   });
   server.maxConnections = 32;
-  server.setTimeout(10_000);
+  server.setTimeout(socketTimeoutMs);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   site.url = 'http://127.0.0.1:' + server.address().port;

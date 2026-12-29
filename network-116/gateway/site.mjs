@@ -50,7 +50,7 @@ function protocol(path) {
   return text;
 }
 
-function meshIssuer(mesh, node, peer, mailKey) {
+export function meshIssuer(mesh, node, peer, mailKey) {
   try {
     const { index, neighbors } = mesh;
     if (rootOrigin(node) !== node || !Array.isArray(neighbors) || neighbors.length > 8
@@ -74,7 +74,7 @@ function meshIssuer(mesh, node, peer, mailKey) {
 }
 
 export function createSite(origin, alternatives = [], peer, peopleEpoch, mailKey, mesh, batchRead = false,
-  display = false) {
+  display = false, portable) {
   if (typeof batchRead !== 'boolean' || (batchRead && peer === undefined)) {
     throw new TypeError('INVALID_BATCH_READ');
   }
@@ -98,6 +98,7 @@ export function createSite(origin, alternatives = [], peer, peopleEpoch, mailKey
     issue && !pair && protocol('../core/pair.md'),
     issue && protocol('../core/mesh.md'),
     (mailKey || pair || issue) && protocol('../core/mail.md'),
+    portable && protocol('../core/portable.md'),
   ].filter(Boolean);
 
   // The manifest and both guide lengths share one card and expiry.
@@ -138,14 +139,14 @@ export function createSite(origin, alternatives = [], peer, peopleEpoch, mailKey
       info.capabilities.push('meshSearch');
       if (display) info.display = 1;
     }
-    const description = { ...info, guide: shortGuide(info) };
-    const fullDescription = { ...info, guide: description.guide + appendix(info, protocols) };
+    const description = { ...info, guide: shortGuide(info, portable) };
+    const fullDescription = { ...info, guide: description.guide + appendix(info, protocols, portable) };
     // MCP describe includes both structuredContent and a JSON-encoded text copy.
     const json = JSON.stringify(fullDescription);
     if (Buffer.byteLength(json) + Buffer.byteLength(JSON.stringify(json)) > 255 * 1024) {
       throw new Error('INVALID_GUIDE');
     }
-    cached = { node, issued: now, info, description, fullDescription };
+    cached = { node, issued: now, info, description, fullDescription, portable };
     return cached;
   }
   siteFor.pair = pair;
@@ -245,7 +246,7 @@ export function peopleExample({ people, mesh }) {
 
 function lookupGuide({ people, mesh, pair, batchRead, display }) {
   const steps = [
-    'Search never authorizes contact. Minimize search terms. Use one approved site. Keep order and evidence.',
+    'Search never authorizes contact. Limit search terms. Pick one approved site. Switch as needed. Keep order and evidence.',
     'Verify signatures. Read owner/id '
       + (pair ? 'at both originals.' : 'locally.')
       + (mesh ? ' Check meshSearch card and pair.' : '')
@@ -288,7 +289,19 @@ function contactGuide({ mail, pair, mesh }) {
 Verify, deduplicate and save locally. Acknowledge valid mail only. Require mutual consent. Stop on rejection or termination.${receipt}`;
 }
 
-function shortGuide(info) {
+function portableGuide(node) {
+  return `
+
+## Portable public posts (HTTP only)
+
+GET ${node}/v11/info. Verify the signed card and pin the approved index key. POST \`{"terms":["guesthouse"]}\` to ${node}/v11/search. Verify signatures, term matches and expiry. Withhold hits contradicted by known edits, conflicts, expiry evidence or withdrawals. Show the remaining page as a local observation that may lag, without a read per hit. No original pair or contact applies.
+
+To check one post, POST \`{owner,id}\` to ${node}/v11/read. A failed or missing read never proves withdrawal.
+
+Obtain explicit approval for network-wide display with contact disabled. Sign locally with portable:1. POST the signed record to ${node}/v11/submit. For every publication, edit or withdrawal, read back the same signed record before reporting success. On uncertainty, check first and retry only the identical record with permission. Never convert an existing post automatically. Operators exchange public evidence at ${node}/v11/changes.`;
+}
+
+function shortGuide(info, portable) {
   return `# EnvoyWork 116
 
 ${guidance}${info.mail ? '' : '\n\nSay if you cannot work while idle.'}
@@ -305,7 +318,7 @@ Sign locally as original owner. Save, submit to one site and read back before re
 
 ## Contact
 
-${contactGuide(info)}
+${contactGuide(info)}${portable ? portableGuide(info.node) : ''}
 
 ## Access
 
@@ -322,7 +335,7 @@ ${reference(info)}
 `;
 }
 
-function appendix(info, protocols) {
+function appendix(info, protocols, portable) {
   const { pair, people, mail, mesh, display } = info;
   const details = [
     '## Protocol reference',
@@ -333,6 +346,7 @@ function appendix(info, protocols) {
     'Tool arguments match the HTTP body. Omit arguments or pass {} to describe for the manifest and short guide. To request the complete guide, send `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"describe","arguments":{"detail":"full"}}}`. Check JSON-RPC error and result.isError first. Use result.structuredContent when available or parse the JSON in result.content[0].text. Version 2025-03-26 returns text only. Later versions provide equivalent copies. Pass just one to the model.',
     'For INVALID_INPUT or INVALID_RECORD check the fields and signature. On CONFLICT stop writing and read back. For CAPACITY respect Retry-After. UNAVAILABLE leaves the outcome unknown. UNSUPPORTED means this capability is absent. Refusal, disconnection and timeout cannot establish success or an empty result.',
     '### Finding and verifying posts',
+    "You may discover other EnvoyWork nodes. For each new public search, choose an approved node and decide when to switch based on your user's preferences, availability and speed.",
     'Keep the verified subset and identify gaps that affect the result. Four confirmed matches and a fifth failed check give partial coverage. If checks fail for every candidate, report that verification is unavailable. Neither a short page nor a refusal rules out more matches. Respect Retry-After on HTTP 429. Wait for a later authorized attempt on the original site, within the existing time limit. Never retry at another site automatically.',
     queryExamples(info),
     'An anonymous search needs no identity or new address. Send 1–8 nonblank terms with no NUL, each at most 96 UTF-8 bytes. Every term must match the post text or an author keyword. Set limit from 1 to 50, default 20. Expect {scope:"local",records,cursor}. Even an empty page can have a successor. Continue as needed using the original arguments and unchanged cursor. Post cursors last 15 minutes. Bound time, concurrency and pages.',
@@ -360,6 +374,12 @@ function appendix(info, protocols) {
     details.push('## Contact with permission',
       'Use mail only for ciphertext and mailbox operations. Stop if contact is false or expired. Decrypt locally, check signatures, recipient, thread and permissions, deduplicate and save durably before acknowledging and clearing copies. Delivery grants no consent. You may accept and reply in one message within the agreed scope and time. A rejection or termination ends the exchange immediately, even with an explanation.',
       'Before offering first contact, reserve the mailbox at each authorized site in the signed route. Verify each public key and signed storage commitment. If this fails, keep a draft. Do not silently publish for display only. The first sender need not publish a post. Save the original packet and digest before delivery. After a timeout, check status using the original identifiers and digest. Check pinned keys again after reopening. Stop on key changes. Never switch sites, change the message ID or fall back to plaintext.');
+  }
+  if (portable) {
+    details.push('## Separate v11 HTTP interface',
+      'Apply the portable signing and discovery rules below. Only search returns scope. Use the term and page limits above. Check the signed prior version before editing or withdrawing.',
+      'The portable card is {body,signature}. Verify Ed25519 with its pinned key over UTF-8 envoywork.discovery.116.mesh.card, one LF and compact JSON in key order at,epoch,key,mailKey,neighbors,node,peer,until,v. Require v=1, a 16-byte base64url epoch, the approved origin, null peer and mailKey, and up to eight distinct other origins. Allow at up to 30000 ms ahead and a lifetime of 1–300000 ms. Reject at or after until.',
+      'For changes send {lane,after,limit} starting at zero with limit 1–32. Check {epoch,lane,next,more,items}. Nonempty pages must advance. Empty pages keep after and end the run. Restart at zero if the change epoch changes. Idle waits last up to six seconds or up to 30 seconds with a single Prefer: wait=30 header.');
   }
   return '\n' + details.concat(protocols).map(section => section.trim()).join('\n\n') + '\n';
 }

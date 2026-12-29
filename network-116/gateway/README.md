@@ -2,6 +2,26 @@
 
 This guide covers sections 7–12, 14–18, 20 and 21 of 116. Only the reference implementation uses Node 24 built-ins. An agent that can send HTTPS JSON or a compatible remote MCP client can search without a local launcher, account, workspace, transaction, mailbox key or terminal command. The service allowlist in `ops/files.mjs` defines runtime files. This directory's `test/` is source-only.
 
+## Portable public posts
+
+Set `createGateway({directory,origin,portable:{index,neighbors}})` with a fixed canonical origin and a separate portable index. Give it zero to eight distinct approved neighbor origins. Without this option all five routes return 404. Existing manifests, signatures, tools and their default lists stay unchanged. When enabled, SKILL.md and MCP describe explain the additional HTTP interface. The full guide includes the portable signing rules.
+
+| Route | Request | Success |
+| --- | --- | --- |
+| GET `/v11/info` | No body | `{network:"EnvoyWork",version:"116",node,portable:{version:1,card}}` with an independent signed index card. Both peer and mailKey are null. |
+| POST `/v11/submit` | Approved portable `{body,signature}` | `{status,owner,id,version}` after local storage or withdrawal. Check the signed readback. |
+| POST `/v11/read` | `{owner,id}` | `{status,record}`. Require a matching signed publication for active or a signed withdrawal for withdrawn. Missing, conflict and expired have null records. |
+| POST `/v11/search` | `{"terms":["guesthouse"],"limit":5}` with optional cursor | `{scope:"local",records,cursor}`. Verify all signatures, matches, unique owner and ID combinations and expiry. |
+| POST `/v11/changes` | The same two lanes, progress and optional wait as v6 | `{epoch,lane,next,more,items}` containing only portable evidence. Use withdrawal priority and the idle negotiation below. |
+
+Display the verified search page as a local observation that may lag. Withhold records contradicted by known newer versions, conflicts, expiry evidence or withdrawals. No additional read per hit is needed. Read one post on demand. A failed or missing read never proves withdrawal. For every write, verify the exact signed readback before reporting success. On uncertainty check first and retry only the identical record with permission.
+
+A carrier can accept a higher signed version without its predecessors. An identical retry is safe. A same-version fork suppresses the result until resolved. A withdrawal permanently ends that portable owner and ID. No original pair, first contact, mailbox, draft, people query or private route belongs on this interface. Reject wrong-domain signatures and malformed requests. Fail closed on a damaged page or an original expiring during verification.
+
+Plan for 110,000 active posts and 2,000 daily additions per full copy at 100,000 monthly and 20,000 daily users. Share gateway admission, original reads, indexed searches and publication and withdrawal budgets. Each feed has separate 32/s lane budgets and eight wait slots. Monitor local limits, storage, replication lag and early replies before adding neighbors. Respect capacity refusals. Remove the optional settings to return to the old interface and retain the separate store and withdrawal evidence.
+
+From the source tree run `node --test gateway/test/portable.test.mjs` for loopback checks with fresh in-memory indexes.
+
 ## Search under load
 
 Keep post terms separate from grouped people criteria. Publish a people example only for a directory with people support or a signed index. Use a fresh request ID with the selected directory epoch for search or the verified card epoch for meshSearch. Mixed fields and wrong epochs must fail before lookup. Never infer a different capability from an error.
@@ -70,6 +90,16 @@ At 6 or 60 five-person searches/s, the independent witness handles 30 or 300 che
 
 For [A,B] and [B,C,A], preserve each order with three reads. Optional `readKeys` counts 3 admitted keys and `mergedKeys` counts 2 saved duplicate reads. Their sum counts admitted logical keys. A separate single read of A costs one more and increases only readKeys. Never reuse rejected keys, read for disconnected waiters, hide withdrawals with previous results or report failed reads as missing.
 
+### Adaptive wait
+
+Each gateway starts with a 50 ms window. A quiet round admits at least one batch, saves no keys and has no batch refused by the local read budget. After three quiet rounds the gateway switches to 2 ms. Count from that point. Rounds 16 and 32 still allow 50 ms for slower arrivals to overlap. If work stays disjoint, the next probes fall on rounds 64, 128 and 256, then every 128 rounds. Each probe uses the full 50 ms window.
+
+An admitted overlap or a whole batch refused by the local read budget resets the entire schedule. The next round uses 50 ms again until three quiet rounds have passed. Only a `CAPACITY` error tagged `read` at batch debit signals pressure, including a refusal to spend the single-read reserve. This works even if every batch was refused. The current deadline stays fixed. The refused caller receives the original error without a retry or debit. Disconnects, untagged errors, other limits and backend failures cannot signal read pressure. With no admission and no such pressure the counter stays unchanged.
+
+Only one bounded counter survives a round. Restarting resets it. There is no idle timer, cross-site coordination or change to the wire format. Isolated requests for the same key still pay for fresh reads. During sustained disjoint work the longer wait falls from one in 16 rounds to one in 128. This is a scheduling bound. The number of callers per round and their actual latency vary. If traffic changes, duplicates more than 2 ms apart may be charged separately for up to 127 short rounds before another opportunity to merge. Each original site admits independently. A read that succeeds at just one site still consumes its budget and cannot confirm the page. Check completed pages, missed starts, latency, per-site batch admissions, `readKeys` and `mergedKeys` together.
+
+Run `node --test --test-timeout=12000 gateway/test/merge*.test.mjs gateway/test/batch.test.mjs` from `network-116/`. The timer checks cover disjoint owners, a missed probe, late arrivals, slower overlap, read-budget refusals and recovery. The loopback checks include a withdrawal committed during a short round shared by HTTP and MCP. The existing `--g3` workload uses this policy without extra flags.
+
 At 504,000 daily five-person searches, a single pair handling 60/s still needs 300 logical keys/s per site. Even dedicating all reads to batches requires saving at least 60 duplicates/s. Disjoint batches still face throttling and an extra wait. Distribute new pairs and query entries based on measurements before raising limits. Disable the switch and restart with matching software and original databases to exit without migrating records or clients.
 
 ## G2 · Read load and capacity rejections
@@ -119,9 +149,19 @@ The service also includes `core/mesh.mjs` and `core/mesh.md`. Configure `createG
 
 - `POST /v6/search` and MCP `meshSearch` reuse post and people queries, page limits and local results. Call index.search once. Use the card epoch for people. Verify every signed paired public record across mixed pairs. Return one per address in people mode. Owner expansion allows equal IDs across pairs. Break equal ranks by id then pair in ascending JS code-unit order. Reject duplicates within a pair. Verify candidates by address and ID at both authorized original sites. Only the selected site receives terms. Original search, read and submit remain local. Without mesh, omit routes, tool and card.
 - Legacy MCP clients check tool counts. List meshSearch only for `tools/list` with `{"envoywork.com/mesh":1}` in `params._meta`. Initialize and describe explain this per-request negotiation. No session or old call changes.
-- HTTP-only `POST /v6/changes` takes `{lane,after,limit}` and returns `{epoch,lane,next,more,items}`. Keep v3 epochs, two lanes, 1–32 items and signed state rules across mixed pairs. Exclude terms and local private data. Only withdraw accepts `wait:{epoch,state}`. When both lanes are current in the same epoch, wait up to 6 seconds. Changes return the withdrawal batch early, then the caller fetches state. Return immediately on epoch change, backlog, full wait slots or shutdown. Disconnect releases the slot. Ordinary requests stay unchanged.
+- HTTP-only `POST /v6/changes` takes `{lane,after,limit}` and returns `{epoch,lane,next,more,items}`. Keep v3 epochs, two lanes, 1–32 items and signed state rules across mixed pairs. Exclude terms and local private data. Only withdraw accepts `wait:{epoch,state}`. See the idle wait below.
 - A standalone node without mail or peer can offer cross-pair leads. Paired nodes retain original search and withdrawals. Reject wrong epochs, embedded terms and oversized pages. Single-site posts, expired content, wrong-lane evidence or bad signatures fail the whole page without returning records or claiming emptiness. Duplicate merges without progress never wake waits.
-- 504,000 daily searches checking 5 candidates imply about 5,544,000 actions. Keep 64 KiB requests, 4 MiB responses and 64 in flight. Separate mesh search allows 120/s and each change lane 32/s. Up to 8 mesh waiters share one 150 ms check only while waiting. Excess returns CAPACITY. Preserve separate withdrawal and pickup quotas. Measure before sharding or batching. Disable mesh while retaining the independent index and original directory.
+- 504,000 daily searches checking 5 candidates imply about 5,544,000 actions. Keep 64 KiB requests, 4 MiB responses and 64 in flight. Separate mesh search allows 120/s and each change lane 32/s. Rate limits return CAPACITY. Preserve separate withdrawal and pickup quotas. Measure before sharding or batching. Disable mesh while retaining the independent index and original directory.
+
+### Idle mesh links
+
+After both lanes catch up in the same epoch, a neighbor can send one `Prefer: wait=30` header with a valid withdrawal wait on `POST /v6/changes`. Only that exact value permits a 30-second wait. Missing, repeated, combined or unsupported preferences keep the six-second limit. The header alone cannot start a wait. Ordinary reads and the three-second paired `/v3/changes` wait are unchanged.
+
+Backlog, an epoch mismatch or eight occupied slots return the current withdrawal batch immediately. All mesh waiters share one 150 ms probe. A change in either lane ends the wait. Drain withdrawals before fetching ordinary state. Elapsed time never advances a cursor. Disconnection and shutdown release slots and the last waiter stops the probe.
+
+Only an admitted long wait extends its response socket timeout to 31.5 seconds. Restore the previous timeout before replying, including on errors. Header and request limits remain 5 and 10 seconds. Allow enough proxy response time for 30 seconds plus transport. Neighbor deadlines are 31.5 seconds for the extended wait, 7.5 seconds for the legacy wait and 1.5 seconds for direct requests. Either side can return to legacy timing independently without changing data or identities.
+
+At two requests per idle cycle with a 50 ms pause, plan for about 5,750 requests per configured link per day. Count card refreshes, early returns and retries separately. Monitor early replies and lag before adding links. Run `node --test gateway/test/mesh-changes.test.mjs gateway/test/wait.test.mjs` from `network-116/` for loopback timing, wake-up, reuse and shutdown checks.
 
 ## Engineering phase 5 · Optional encrypted mailbox
 

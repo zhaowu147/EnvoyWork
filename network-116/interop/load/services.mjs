@@ -92,11 +92,11 @@ export function aggregate(metrics, line) {
   metrics.windows++;
 }
 
-function launch(root, i, origins, abort, config, checkout) {
+function launch(root, i, origins, abort, config, checkout, spawnService) {
   const folder = join(root, 'node-' + i);
   const { singleReadReserve, g3, indexShare } = config;
   const origin = origins[i];
-  const child = spawn(process.execPath, [
+  const child = spawnService([
     '--permission', '--allow-fs-read=' + checkout, '--allow-fs-read=' + folder,
     '--allow-fs-write=' + folder, join(checkout, 'server.mjs'),
     '--db', 'directory.sqlite', '--mesh', 'index.sqlite', '--mail', 'mail.sqlite',
@@ -151,7 +151,9 @@ function launch(root, i, origins, abort, config, checkout) {
   return { origin, child, startup, metrics, close: () => stopping ??= stop() };
 }
 
-export async function startServices(root, config, stack, abort, kit) {
+const spawnNode = (args, options) => spawn(process.execPath, args, options);
+
+export async function startServices(root, config, stack, abort, kit, spawnService = spawnNode) {
   let origins;
   const catalogs = [];
   {
@@ -174,7 +176,7 @@ export async function startServices(root, config, stack, abort, kit) {
   });
   for (const i of origins.keys()) {
     abort.signal.throwIfAborted();
-    sites.push(launch(root, i, origins, abort, config, kit.server));
+    sites.push(launch(root, i, origins, abort, config, kit.server, spawnService));
     await sites[i].startup;
   }
   return { sites, catalogs };

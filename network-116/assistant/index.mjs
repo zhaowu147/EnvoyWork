@@ -1,4 +1,5 @@
 export { connect, connectPairNode, connectMeshNode } from './connection/index.mjs';
+export { connectPortable, createPortablePublisher, createPortableReader } from './portable/index.mjs';
 export { joinNetwork } from './mesh/index.mjs';
 export { createFinder } from './finder/index.mjs';
 export { openHost } from './host/index.mjs';

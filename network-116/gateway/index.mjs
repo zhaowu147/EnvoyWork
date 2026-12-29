@@ -5,6 +5,7 @@ import { createMail } from './mail.mjs';
 import { handleMcp, parseError } from './mcp.mjs';
 import { createMerge } from './merge.mjs';
 import { createMetrics, markOperation } from './metrics.mjs';
+import { createPortable, portableChangesPath, portableRoutes, sendPortable } from './portable.mjs';
 import { changesPath, createSite, mailPath, meshChangesPath, meshSearchPath, paths } from './site.mjs';
 import {
   acceptsFullGuide, fail, readBody, readJSON, reject, send, sendResult,
@@ -13,17 +14,18 @@ import {
 import { createHeadReader, headBytes, headPath } from './witness.mjs';
 
 const routes = new Map(Object.entries(paths).map(([name, path]) => [path, name]));
-const publicFiles = new Set(['home', 'manifest', 'skill']);
+const publicFiles = new Set(['home', 'manifest', 'skill', 'portableInfo']);
 
 async function serve(req, res, site, run, feeds, server, head) {
-  let name = routes.get(req.url);
+  const portable = site.portable && portableRoutes.get(req.url);
+  let name = portable ?? routes.get(req.url);
   const changes = feeds.get(req.url);
   if (changes) name = 'changes';
   if (site.info.mesh && req.url === meshSearchPath) name = 'meshSearch';
   if (site.info.mail && req.url === mailPath) name = 'mail';
   if (head && req.url === headPath) name = 'head';
   if (!name) fail('UNSUPPORTED');
-  markOperation(res, changes && req.url === meshChangesPath ? 'meshChanges' : name);
+  markOperation(res, portable ?? (changes && req.url === meshChangesPath ? 'meshChanges' : name));
   const mcp = name === 'mcp';
   const version = mcp ? validateVersion(req) : null;
   const method = publicFiles.has(name) ? 'GET' : 'POST';
@@ -37,6 +39,7 @@ async function serve(req, res, site, run, feeds, server, head) {
     // Even an empty GET is not complete at the request event. Let send()
     // retain its early-response close guard for refused or interrupted input.
     await readBody(req, 0);
+    if (name === 'portableInfo') return sendPortable(res, site.portable.info());
     if (name === 'skill') {
       res.setHeader('Vary', 'Accept');
       const description = acceptsFullGuide(req.headers.accept) ? site.fullDescription : site.description;
@@ -56,7 +59,11 @@ async function serve(req, res, site, run, feeds, server, head) {
   if (res.destroyed) return;
   if (mcp) return handleMcp(res, input, version, run, site);
   if (name === 'head') return send(res, 200, head(input, key => run('read', key, site, res)));
-  if (name === 'changes') return send(res, 200, await changes.poll(input, res, server.listening));
+  if (changes) {
+    const page = await changes.poll(input, res, server.listening);
+    return portable ? sendPortable(res, page) : send(res, 200, page);
+  }
+  if (portable) return sendPortable(res, run(name, input, site, res));
   if (name === 'read' && site.info.batchRead && input && Object.hasOwn(input, 'keys')) {
     name = 'readBatch';
     markOperation(res, name);
@@ -65,7 +72,7 @@ async function serve(req, res, site, run, feeds, server, head) {
 }
 
 export function createGateway({
-  directory, origin, alternatives, peer, mailbox, mesh, display,
+  directory, origin, alternatives, peer, mailbox, mesh, display, portable,
   batchRead = false, mergeReads = false, singleReadReserve = 0, proxySocket = false, metrics = false,
 }) {
   if (typeof mergeReads !== 'boolean' || (mergeReads && (batchRead !== true || peer === undefined))) {
@@ -81,13 +88,15 @@ export function createGateway({
   if (typeof metrics !== 'boolean') throw new TypeError('INVALID_METRICS');
   if (display !== undefined && (!mesh || typeof display !== 'function')) throw new TypeError('INVALID_DISPLAY');
   const mail = createMail(mailbox, { proxySocket });
+  const carrier = createPortable(portable, origin, directory, mesh, mailbox?.key);
   const siteFor = createSite(origin, alternatives, peer, directory?.peopleEpoch, mailbox?.key, mesh, batchRead,
-    display !== undefined);
+    display !== undefined, carrier);
   const head = createHeadReader(directory, origin, peer, siteFor.pair);
   const pending = head ? new Set() : null;
   const feeds = new Map();
   if (siteFor.pair) feeds.set(changesPath, createChanges(directory, siteFor.pair));
   if (mesh) feeds.set(meshChangesPath, createChanges(mesh.index));
+  if (carrier) feeds.set(portableChangesPath, carrier.changes);
   const admit = bucket(480);
   let active = 0;
 

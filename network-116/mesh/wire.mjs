@@ -1,9 +1,13 @@
 // Strict UTF-8/JSON decoder, bounded response reader and localhost resolver
-// adapted from ../sync/wire.mjs. The two v6 endpoints have fixed paths.
+// adapted from ../sync/wire.mjs. Each feed has two fixed paths.
 import http from 'node:http';
 import https from 'node:https';
 import { pairId } from '../core/index.mjs';
-import { verifyCard } from '../core/mesh.mjs';
+import { MESH_WAIT_MS, MESH_WAIT_PREFERENCE, verifyCard } from '../core/mesh.mjs';
+import { copyFields } from '../core/wire.mjs';
+
+const directMs = 1500;
+const idleSocketMs = 9000;
 
 function check(valid) {
   if (!valid) throw new Error('INVALID_BATCH');
@@ -70,6 +74,16 @@ function localhost(_name, options, done) {
   done(null, target.address, target.family);
 }
 
+function portableIdentity(info, node) {
+  const site = copyFields(info, ['network', 'version', 'node', 'portable']);
+  check(site.network === 'EnvoyWork' && site.version === '116' && site.node === node);
+  const capability = copyFields(site.portable, ['version', 'card']);
+  check(capability.version === 1);
+  const { key, until, peer, mailKey } = verifyCard(capability.card, node);
+  check(peer === null && mailKey === null);
+  return { key, until };
+}
+
 function identity(info, node) {
   const now = Date.now();
   check(info?.network === 'EnvoyWork' && info.version === '116' && info.node === node
@@ -86,12 +100,13 @@ function identity(info, node) {
   return { key: body.key, until: Math.min(body.until, info.expiresAt) };
 }
 
-export function neighbor(node, signal, stats) {
-  const manifest = new URL('/.well-known/envoywork.json', node);
-  const changes = new URL('/v6/changes', node);
+export function neighbor(node, signal, stats, portable = false) {
+  const manifest = new URL(portable ? '/v11/info' : '/.well-known/envoywork.json', node);
+  const changes = new URL(portable ? '/v11/changes' : '/v6/changes', node);
+  const identify = portable ? portableIdentity : identity;
   const protocol = manifest.protocol === 'https:' ? https : http;
   const agent = new protocol.Agent({
-    keepAlive: true, maxSockets: 1, maxFreeSockets: 1, maxTotalSockets: 1, timeout: 9000,
+    keepAlive: true, maxSockets: 1, maxFreeSockets: 1, maxTotalSockets: 1, timeout: idleSocketMs,
   });
   let key;
   let connection;
@@ -107,13 +122,18 @@ export function neighbor(node, signal, stats) {
   async function request(input) {
     signal.throwIfAborted();
     const data = input && Buffer.from(JSON.stringify(input));
+    const waiting = input?.lane === 'withdraw' && Boolean(input.wait);
+    const timeout = waiting ? MESH_WAIT_MS + directMs : directMs;
     const headers = { Accept: 'application/json', 'Accept-Encoding': 'identity', 'Cache-Control': 'no-store' };
+    if (waiting) headers.Prefer = MESH_WAIT_PREFERENCE;
     if (data) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = data.length;
     }
+    // Override the idle timeout on both fresh and reused sockets. The agent
+    // restores its idle policy when a response releases the connection.
     const options = {
-      method: data ? 'POST' : 'GET', headers, signal, agent,
+      method: data ? 'POST' : 'GET', headers, signal, agent, timeout,
       maxHeaderSize: 8192, rejectUnauthorized: true,
       lookup: manifest.hostname === 'localhost' ? localhost : undefined,
     };
@@ -123,7 +143,7 @@ export function neighbor(node, signal, stats) {
     try {
       return await new Promise((resolve, reject) => {
         const req = protocol.request(data ? changes : manifest, options, response => {
-          if (input?.wait && response.statusCode === 400) {
+          if (waiting && response.statusCode === 400) {
             response.destroy();
             reject(Object.assign(new Error('WAIT_REFUSED'), { code: 'WAIT_REFUSED' }));
             return;
@@ -137,7 +157,8 @@ export function neighbor(node, signal, stats) {
           socket.destroy();
           reject(new Error('INVALID_RESPONSE'));
         });
-        deadline = setTimeout(() => req.destroy(new Error('TIMEOUT')), input?.wait ? 7500 : 1500);
+        // Response traffic must never extend the absolute request deadline.
+        deadline = setTimeout(() => req.destroy(new Error('TIMEOUT')), timeout);
         req.end(data);
       });
     } finally {
@@ -148,7 +169,7 @@ export function neighbor(node, signal, stats) {
   async function authorize(expected) {
     stats.cards++;
     const { value } = await request();
-    const card = identity(value, node);
+    const card = identify(value, node);
     check((!key || card.key === key) && (!expected || card.key === expected));
     key = card.key;
     validUntil = card.until;

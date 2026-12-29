@@ -140,6 +140,39 @@ test('HTTP and MCP share one round, observe edits and withdrawals, and preserve 
   assert.equal(reads.length, 5);
 });
 
+test('a short HTTP and MCP round reads a new withdrawal and restores the full window', async t => {
+  const client = await fixture(t);
+  const { keys: [a, b], reads, post, privateKey, server } = client;
+  t.mock.method(performance, 'now', () => 1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (let i = 0; i < 3; i++) {
+    const arrived = received(server);
+    const reply = post(path, { keys: [b] });
+    await arrived;
+    t.mock.timers.tick(50);
+    assert.equal((await reply).json().items[0].status, 'active');
+  }
+
+  const { http, mcp } = await overlap(client);
+  t.mock.timers.tick(1);
+  const withdrawal = signPost({ ...b, action: 'withdraw', version: 2, pair }, privateKey);
+  assert.equal((await post('/v1/submit', withdrawal)).json().status, 'withdrawn');
+  assert.deepEqual(reads, ['b', 'b', 'b']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(reads.slice(3), ['b', 'a', 'c']);
+  assert.deepEqual(summary((await http).json())[0], ['b', 'withdrawn', 2]);
+  assert.deepEqual(summary((await mcp).structuredContent)[2], ['b', 'withdrawn', 2]);
+
+  const arrived = received(server);
+  const next = post(path, { keys: [a] });
+  await arrived;
+  t.mock.timers.tick(49);
+  assert.equal(reads.length, 6);
+  t.mock.timers.tick(1);
+  assert.equal((await next).status, 200);
+  assert.equal(reads.length, 7);
+});
+
 test('a disconnected leader leaves no extra reads or delay for the remaining client', async t => {
   const { server, port, keys, reads, post } = await fixture(t);
   t.mock.method(performance, 'now', () => 1);

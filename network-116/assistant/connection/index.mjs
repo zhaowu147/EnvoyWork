@@ -227,7 +227,7 @@ function plain(value, allowed) {
   return copy;
 }
 
-function cursor(value) {
+export function cursor(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 4096
     && value.isWellFormed() && !/\p{Cc}/u.test(value);
 }
@@ -264,6 +264,10 @@ function prepare(name, input, pair) {
       throw new Failure('INVALID_INPUT');
     }
   }
+  return { args: prepareTextSearch(input) };
+}
+
+export function prepareTextSearch(input) {
   const query = plain(input, ['terms', 'limit', 'cursor']);
   const { terms } = query;
   check(!types.isProxy(terms) && Array.isArray(terms) && terms.length > 0 && terms.length <= 8
@@ -282,7 +286,7 @@ function prepare(name, input, pair) {
     check(Number.isInteger(query.limit) && query.limit >= 1 && query.limit <= 50, 'INVALID_INPUT');
   }
   if (Object.hasOwn(query, 'cursor')) check(cursor(query.cursor), 'INVALID_INPUT');
-  return { args: query };
+  return query;
 }
 
 function published(record, pair) {
@@ -360,12 +364,12 @@ function verifyResult(name, input, value, pair, people) {
   return proofs ? { ...value, proofs } : value;
 }
 
-function fresh(site) {
+export function fresh(site) {
   const now = Date.now();
   return site && site.checked <= now && now < site.expiresAt && performance.now() < site.deadline;
 }
 
-function actionBudget(deadline) {
+export function actionBudget(deadline) {
   const now = performance.now();
   const end = Number.isFinite(deadline) ? deadline : now + timeout;
   check(end > now);
@@ -376,7 +380,7 @@ function actionBudget(deadline) {
 
 // Share only public metadata. A shorter caller must not cancel a longer one
 // or leave a queued continuation that can send its query after expiry.
-function sharedRefresh(refresh) {
+export function sharedRefresh(refresh) {
   let pending;
   function finish(error) {
     const { waiters, signal } = pending;

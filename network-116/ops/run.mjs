@@ -17,6 +17,7 @@ export const USAGE = 'node server.mjs --db FILE [--store-mode existing] [--store
   + '[--port 0..65535 | --proxy-socket ABSOLUTE_PATH] [--metrics aggregate] '
   + '[--origin ORIGIN [--peer ORIGIN [--witness ORIGIN --witness-stamp STAMP] '
   + '[--batch-read on [--single-read-reserve 1..24] [--merge-reads on]]] '
+  + '[--portable FILE [--portable-neighbor ORIGIN]...] '
   + '[--mesh FILE [--neighbor ORIGIN]... [--display-db FILE --display-node ORIGIN '
   + '--display-pair PAIR --display-stamp STAMP --display-key KEY | '
   + '(--display-group MODE DB NODE PAIR STAMP KEY)...]]] '
@@ -27,7 +28,7 @@ const stampPattern = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const singleOptions = new Set([
   ...displayOptions,
   '--witness', '--witness-stamp',
-  '--db', '--store-mode', '--mail', '--mail-mode', '--mesh', '--origin', '--peer', '--port',
+  '--db', '--store-mode', '--mail', '--mail-mode', '--mesh', '--portable', '--origin', '--peer', '--port',
   '--batch-read', '--single-read-reserve', '--proxy-socket', '--metrics',
   '--merge-reads', '--session-limit', '--store-guard', '--mail-held-limit',
 ]);
@@ -56,6 +57,7 @@ export function parseOptions(args) {
   const values = new Map();
   const alternatives = [];
   const neighbors = new Set();
+  const portableNeighbors = new Set();
   const groups = [];
   for (let i = 0; i < args.length;) {
     const name = args[i++];
@@ -76,10 +78,12 @@ export function parseOptions(args) {
       alternatives.push(value);
       continue;
     }
-    if (name === '--neighbor') {
+    if (name === '--neighbor' || name === '--portable-neighbor') {
       requireOption(canonicalOrigin(value));
-      neighbors.add(value);
-      requireOption(neighbors.size <= 8);
+      const sources = name === '--neighbor' ? neighbors : portableNeighbors;
+      if (sources === portableNeighbors) requireOption(!sources.has(value));
+      sources.add(value);
+      requireOption(sources.size <= 8);
       continue;
     }
     requireOption(singleOptions.has(name) && !values.has(name));
@@ -100,6 +104,13 @@ export function parseOptions(args) {
   } else {
     requireOption(neighbors.size === 0);
   }
+  if (values.has('--portable')) {
+    requireOption(canonicalOrigin(origin) && !portableNeighbors.has(origin));
+    options.portable = databasePath(values.get('--portable'));
+    options.portableNeighbors = [...portableNeighbors];
+  } else {
+    requireOption(portableNeighbors.size === 0);
+  }
   if (displayOptions.some(name => values.has(name))) {
     requireOption(options.mesh && !groups.length && displayOptions.every(name => values.has(name)));
     options.display = displaySpec(...displayOptions.map(name => values.get(name)));
@@ -108,7 +119,7 @@ export function parseOptions(args) {
     requireOption(options.mesh);
     options.displayGroups = groups;
   }
-  const stores = [options.path, options.mail, options.mesh, options.display?.path,
+  const stores = [options.path, options.mail, options.mesh, options.portable, options.display?.path,
     ...groups.map(group => group.path)].filter(Boolean);
   requireOption(new Set(stores).size === stores.length);
   if (values.has('--peer')) {
@@ -206,7 +217,7 @@ function sample(store, counters) {
   }
 }
 
-export function observeStorage(server, { directory, mesh, mail }, output = process.stderr) {
+export function observeStorage(server, { directory, mesh, portable, mail }, output = process.stderr) {
   let timer;
   let writing = false;
   function flush() {
@@ -214,7 +225,8 @@ export function observeStorage(server, { directory, mesh, mail }, output = proce
     if (writing || output.destroyed || output.writableNeedDrain) return;
     const line = JSON.stringify({
       event: 'storage_metrics', directory: sample(directory, catalogCounters),
-      mesh: sample(mesh, catalogCounters), mail: sample(mail, mailCounters),
+      mesh: sample(mesh, catalogCounters), portable: sample(portable, catalogCounters),
+      mail: sample(mail, mailCounters),
     });
     function done() {
       output.off('error', done);

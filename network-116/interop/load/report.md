@@ -10,6 +10,8 @@ From the discovery source directory, run `node interop/load/report.mjs FILE.json
 
 ## Counter interpretation
 
+G3 also supports [an optional Linux CPU control](./isolation.md). For `--isolate-cpu`, the reader checks the two nonempty, disjoint CPU sets against the original allowed list, both boundary samples and per-site CPU totals. The summary preserves only the checked numbers and verified status. Ordinary reports require no affinity fields.
+
 `pages.completePercent` uses `pages.planned`. `pages.missed` breaks down `notStarted`. G3 has no independent wrong-page field, so the summary reports `wrong: null` and checks `driverErrors` separately. Its low-frequency write states include pending and acknowledged outcomes, which do not replace completed work. Entries in `sites` follow original pair order, two sites per pair. A missing operation appears as null. The proof drivers' `groups` show actual requests to each side and counts of proved and live records. A wire refusal can occur on either side of a page. Do not add wire refusals to failed pages.
 
 `originalPressure` and `indexPressure` appear only when the driver provides attributable counters. An original read refusal indicates a constraint at that site. In a concentrated run `change.confirmedAtCheck` reports whether the edited post had confirmation when examined. It is separate from `withdrawalChecked`. Neither can authorize a retry or change a record. A false or missing pressure signal cannot prove spare capacity.

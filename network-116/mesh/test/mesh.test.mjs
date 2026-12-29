@@ -143,6 +143,45 @@ test('one unavailable source does not block the next, and a failed neighbor back
   assert.equal(good.index.progress(down.node, 'state').after, 0);
 });
 
+test('a six-second peer ignores Prefer and an expired card is refreshed before state on the same link', async t => {
+  const f = await server(t);
+  const calls = [];
+  const sockets = new Set();
+  let timer, started, elapsed;
+  t.after(() => clearTimeout(timer));
+  function observe(res, kind) {
+    calls.push([kind, res.req.headersDistinct.prefer]);
+    sockets.add(res.socket);
+  }
+  f.describe = res => {
+    observe(res, 'card');
+    return f.info(f.gets === 1 ? 3000 : 300_000);
+  };
+  f.answer = (input, res) => {
+    observe(res, input.lane);
+    const page = f.source.changes(input);
+    if (!input.wait) return page;
+    if (started) return;
+    started = performance.now();
+    timer = setTimeout(() => {
+      elapsed = performance.now() - started;
+      res.end(JSON.stringify(page));
+    }, 6000);
+  };
+  const worker = f.start();
+  await until(() => worker.stats().batches >= 4, 8500);
+  await worker.stop();
+  assert.ok(elapsed >= 5900);
+  assert.equal(worker.stats().failures, 0);
+  assert.deepEqual(calls.slice(0, 6), [
+    ['card', undefined], ['withdraw', undefined], ['state', undefined],
+    ['withdraw', ['wait=30']], ['card', undefined], ['state', undefined],
+  ]);
+  assert.equal(sockets.size, 1);
+  assert.equal(f.index.writes.length, 2);
+  t.diagnostic('legacy peer replied after ' + elapsed.toFixed(1) + ' ms');
+});
+
 test('one partial merge replays from the original position and does not acknowledge the failed page', async t => {
   const f = await server(t);
   f.source.state.push(item('partial'), item('next'));

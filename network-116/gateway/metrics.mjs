@@ -5,10 +5,12 @@ import { performance } from 'node:perf_hooks';
 const operations = new Set([
   'home', 'manifest', 'skill', 'describe', 'mcp', 'search', 'meshSearch',
   'read', 'readBatch', 'head', 'submit', 'mail', 'changes', 'meshChanges', 'other',
+  'portableInfo', 'portableRead', 'portableSearch', 'portableSubmit', 'portableChanges',
 ]);
 const capacityReasons = new Set([
   'entry', 'inFlight', 'search', 'read', 'meshSearch', 'publish', 'withdraw',
   'mailRate', 'mailInFlight', 'changes', 'meshChanges', 'response', 'backend',
+  'portableSearch', 'portableChanges',
 ]);
 const pending = new WeakMap();
 

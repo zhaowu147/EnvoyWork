@@ -2,14 +2,19 @@
 // request can enter, so the 64 in-flight slots bound this round to 320 keys.
 import { performance } from 'node:perf_hooks';
 import { markRead } from './metrics.mjs';
-import { fail } from './wire.mjs';
+import { fail, limitOf } from './wire.mjs';
 
 const windowMs = 50;
+const shortWindowMs = 2;
+const shortenAfter = 3;
+// Numbered from the first short round. Keep two early probes, then back off.
+const probeRounds = [16, 32, 64, 128, 256];
 
 export function createMerge(directory, server) {
   const pending = new Set();
   let timer;
   let deadline;
+  let quietRounds = 0;
 
   function detach(job) {
     pending.delete(job);
@@ -23,6 +28,8 @@ export function createMerge(directory, server) {
   function flush() {
     const unique = new Map();
     const admitted = [];
+    let saved = false;
+    let readLimited = false;
     for (const job of pending) {
       if (job.res.destroyed) {
         job.cancel();
@@ -35,15 +42,27 @@ export function createMerge(directory, server) {
         // Never insert a new key until this entire batch can pay for it.
         job.charge(count);
       } catch (error) {
+        // Only a whole-batch debit refused by the local read bucket affects the next window.
+        if (error?.code === 'CAPACITY' && limitOf(error) === 'read') readLimited = true;
         job.reject(error);
         continue;
       }
       markRead(job.res, count, names.length - count);
+      if (count < names.length) saved = true;
       const slots = names.map((name, i) => {
         if (!unique.has(name)) unique.set(name, { key: job.keys[i] });
         return unique.get(name);
       });
       admitted.push({ job, slots });
+    }
+
+    if (saved || readLimited) quietRounds = 0;
+    else if (admitted.length) {
+      quietRounds++;
+      // Repeat the last interval so slower overlaps still have a chance to meet.
+      if (quietRounds === shortenAfter + probeRounds.at(-1)) {
+        quietRounds = shortenAfter + probeRounds.at(-2);
+      }
     }
 
     // Read each original once, including failed lookups. Neither partial
@@ -69,7 +88,9 @@ export function createMerge(directory, server) {
     const now = performance.now();
     if (pending.size && now >= deadline) flush();
     if (!pending.size) {
-      deadline = now + windowMs;
+      const nextRound = quietRounds + 1 - shortenAfter;
+      const short = nextRound > 0 && !probeRounds.includes(nextRound);
+      deadline = now + (short ? shortWindowMs : windowMs);
       timer = setTimeout(flush, Math.max(1, Math.ceil(deadline - performance.now())));
     }
     return new Promise((resolve, reject) => {

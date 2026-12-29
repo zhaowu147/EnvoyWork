@@ -6,6 +6,7 @@ import { transport } from './wire.mjs';
 
 const active = new WeakSet();
 const batchLimit = 32;
+const perTurn = 4;
 const idleMs = 150;
 const backlogMs = 75;
 
@@ -40,7 +41,7 @@ export function validatePage(page, lane, after, pair, limit = batchLimit) {
     && Array.isArray(page.items) && page.items.length <= limit);
   check(page.items.length ? page.next > after : page.next === after && !page.more);
   // Shape and routing are checked before handing any entry to the directory.
-  // merge() independently verifies signatures, digests, versions and expiry.
+  // Both merge paths independently verify signatures, digests, versions and expiry.
   check(page.items.every(item => validItem(item, lane, pair)));
 }
 
@@ -103,16 +104,23 @@ export function startSync({ directory, origin, peer } = {}) {
       return { more: true };
     }
 
-    for (let i = 0; i < page.items.length; i++) {
-      if (i && i % 4 === 0) await yieldTurn();
+    const batched = !directory.witness && typeof directory.mergeBatch === 'function';
+    const end = { lane, epoch: page.epoch, after: page.next };
+    for (let i = 0; i < page.items.length; i += batched ? perTurn : 1) {
+      if (i && i % perTurn === 0) await yieldTurn();
       signal.throwIfAborted();
-      // A protected directory first waits for its witness. A rejected merge
-      // must leave the entire page replayable at its previous checkpoint.
-      await directory.merge(page.items[i]);
+      if (batched) {
+        const last = i + perTurn >= page.items.length;
+        await directory.mergeBatch(page.items.slice(i, i + perTurn), lane, last ? end : undefined);
+      } else {
+        // A protected directory must confirm every observation before it
+        // commits that item. No transaction spans the wait for the witness.
+        await directory.merge(page.items[i]);
+      }
     }
     signal.throwIfAborted();
-    if (epoch !== page.epoch || after !== page.next) {
-      directory.checkpoint({ lane, epoch: page.epoch, after: page.next });
+    if ((!batched || !page.items.length) && (epoch !== page.epoch || after !== page.next)) {
+      directory.checkpoint(end);
     }
     stats.batches++;
     stats.items += page.items.length;

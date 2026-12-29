@@ -127,6 +127,21 @@ test('idle wait expires in three seconds with no periodic database reads', { tim
   assert.deepEqual(observed, [withdrawals, { lane: 'state', after: 0, limit: 1 }]);
 });
 
+test('a mesh wait preference cannot extend a paired wait', async t => {
+  const { server, probe, first, post, hint } = await setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const admitted = probe();
+  const requestSeen = once(server, 'request');
+  const reply = post(path, hint(0), { Prefer: 'wait=30' });
+  const [, res] = await requestSeen;
+  await admitted;
+  assert.equal(res.socket.timeout, 10000);
+  t.mock.timers.tick(2999);
+  assert.equal(res.headersSent, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual((await reply).json(), first);
+});
+
 test('eight pending requests bound waiting, disconnection frees a slot, close drains promptly', { timeout: 2400 }, async t => {
   const { server, probe, port, hint, first, post } = await setup(t);
   const input = hint(0);

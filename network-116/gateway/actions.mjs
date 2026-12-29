@@ -52,7 +52,7 @@ function candidate(record, pair) {
 
 // Use the same literal matching as directory/search.mjs. Keep different
 // originals from different groups even when both use the same owner and id.
-function validMeshPosts(page, query) {
+function validIndexPosts(page, query, verify) {
   const { cursor } = page;
   if (cursor !== null && (cursor === query.cursor || cursor.length > 4096
       || !cursor.isWellFormed() || /\p{Cc}/u.test(cursor))) return false;
@@ -60,7 +60,8 @@ function validMeshPosts(page, query) {
   const terms = query.terms.map(term => normalize(term.trim()));
   const seen = new Set();
   for (const record of page.records) {
-    const body = candidate(record, anyPair);
+    const body = verify(record);
+    if (body.action !== 'publish') return false;
     const key = [body.pair, body.owner, body.id].join('/');
     const fields = [body.text, ...body.keywords].map(normalize);
     if (seen.has(key) || !terms.every(term => fields.some(value => value.includes(term)))) return false;
@@ -69,7 +70,7 @@ function validMeshPosts(page, query) {
   return true;
 }
 
-function search(directory, input, pair) {
+function search(directory, input, validate) {
   if (!fields(input, ['terms', 'limit', 'cursor'])) fail('INVALID_INPUT');
   const { terms, limit = defaultLimit, cursor } = input;
   if (!Array.isArray(terms) || terms.length < 1 || terms.length > termCount || !terms.every(validTerm)
@@ -81,13 +82,15 @@ function search(directory, input, pair) {
     fail('UNAVAILABLE');
   }
   try {
-    const valid = pair === anyPair ? validMeshPosts(page, input)
-      : page.records.every(record => record?.body?.pair === pair);
-    if (valid) return { records: page.records, cursor: page.cursor };
+    if (validate(page)) return { records: page.records, cursor: page.cursor };
   } catch {
     // Never expose an index signature failure as a caller error.
   }
   fail('UNAVAILABLE');
+}
+
+export function searchIndex(index, input, verify) {
+  return search(index, input, page => validIndexPosts(page, input, verify));
 }
 
 function validPeoplePage(page, query, pair) {
@@ -163,7 +166,7 @@ function meshSearch(index, input, display, epoch) {
   }
   const page = query?.mode === 'people'
     ? peopleSearch(index, query, anyPair, epoch)
-    : search(index, query, anyPair);
+    : searchIndex(index, query, record => candidate(record, anyPair));
   if (!requested) return page;
   return { ...page, proofs: page.records.map(record => proofFor(display, record)) };
 }
@@ -172,11 +175,11 @@ function read(directory, { owner, id }, pair) {
   return checkedRead(directory.read({ owner, id }), { owner, id }, pair);
 }
 
-function checkedRead({ status, record }, { owner, id }, pair) {
+export function checkedRead({ status, record }, { owner, id }, pair, verify = verifyPost) {
   if (status === 'active' || status === 'withdrawn') {
     let body;
     try {
-      body = verifyPost(record);
+      body = verify(record);
     } catch {
       fail('UNAVAILABLE');
     }
@@ -284,6 +287,9 @@ export function createActions(directory, pair, wake, mail, index, singleReadRese
         case 'mail':
           if (!mail) fail('UNSUPPORTED');
           return mail(input, res);
+        case 'portableSearch':
+          meshReads(1, 'portableSearch');
+          return site.portable.search(input);
         case 'meshSearch':
           if (!index) fail('UNSUPPORTED');
           meshReads(1, 'meshSearch');
@@ -293,12 +299,15 @@ export function createActions(directory, pair, wake, mail, index, singleReadRese
           reads(1, 'search');
           result = input?.mode === 'people'
             ? peopleSearch(directory, input, pair, site.info.people?.epoch)
-            : search(directory, input, pair);
+            : search(directory, input, page => page.records.every(record =>
+              record?.body?.pair === pair && record?.body?.portable === undefined));
           break;
+        case 'portableRead':
         case 'read':
           reads(1, 'read');
           if (!validReadKey(input)) fail('INVALID_INPUT');
           markRead(res, 1);
+          if (name === 'portableRead') return site.portable.read(input);
           result = read(directory, input, pair);
           break;
         case 'readBatch': {
@@ -312,9 +321,12 @@ export function createActions(directory, pair, wake, mail, index, singleReadRese
           result = { items: keys.map(key => ({ ...key, ...read(directory, key, pair) })) };
           break;
         }
+        case 'portableSubmit':
         case 'submit':
           if (input?.body?.action === 'withdraw') withdraw(1, 'withdraw');
           else publish(1, 'publish');
+          if (name === 'portableSubmit') return site.portable.submit(input);
+          if (input?.body?.portable !== undefined) fail('INVALID_RECORD');
           return submit(directory, input, pair, wake, site);
         default:
           fail('INVALID_INPUT');

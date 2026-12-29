@@ -16,12 +16,11 @@ export function validPair(value) {
 }
 
 function fingerprint(body) {
-  // verifyPost returns a copy in canonical key order for either protocol.
+  // Each signature verifier returns a copy in canonical key order.
   return createHash('sha256').update(JSON.stringify(body)).digest();
 }
 
-// Both the one-group verifier and the mesh verifier return canonical copies.
-// Convert those copies to one internal state transition, without re-signing.
+// Convert a verified copy to one internal transition without re-signing.
 export function verifiedChange(item) {
   if (item.record) {
     const { body } = item.record;
@@ -62,12 +61,12 @@ function checkedProof(item, pair) {
 // Direct submissions are always wrapped by the caller in {record}. Only
 // merge accepts a remote expired/conflict proof. Never trust a peer's version
 // number, even for a change that would be ignored as a duplicate.
-export function decodeItem(item, pair) {
+export function decodeItem(item, pair, verify = verifyPost) {
   try {
     fields(item, ['record', 'expired', 'conflict']);
     ensure(Object.keys(item).length === 1);
     if (Object.hasOwn(item, 'record')) {
-      const body = verifyPost(item.record);
+      const body = verify(item.record);
       ensure(body.pair === pair);
       return verifiedChange({ record: { body, signature: item.record.signature } });
     }
@@ -78,40 +77,58 @@ export function decodeItem(item, pair) {
   }
 }
 
-export function checkedRecord(row, pair = row.pair, record = JSON.parse(row.payload)) {
-  const body = verifyPost(record);
+export function checkedRecord(row, pair = row.pair, record = JSON.parse(row.payload), verify = verifyPost) {
+  const body = verify(record);
   ensure(body.pair === pair && samePost(body, row));
   ensure(body.action === (row.state === 'withdrawn' ? 'withdraw' : 'publish'));
   ensure((body.expiresAt ?? null) === row.deadline && fingerprint(body).equals(row.digest));
   return record;
 }
 
-function storedProof(row, pair, now) {
-  const proof = checkedProof(JSON.parse(row.proof), pair);
-  const head = proof.expired ?? proof.conflict[0];
-  ensure(samePost(head, row) && Buffer.from(head.digest, 'base64url').equals(row.digest));
-  if (proof.expired) ensure(row.state === 'expired' && head.expiresAt <= now);
-  else ensure(row.state === 'conflict');
-  return proof;
-}
+// Bind every read and export to the verifier selected at open. A stored
+// payload cannot choose its own signature domain or introduce a pair.
+export function recordEvidence(pair, portable) {
+  const head = portable?.head ?? toHead;
+  const check = (row, record) => checkedRecord(row, pair, record, portable?.verify);
 
-export function previousProof(sql, row, pair, now) {
-  const stored = sql('SELECT proof FROM snapshots WHERE slot=?').get(row.slot);
-  ensure(stored?.proof);
-  return storedProof({ ...row, proof: stored.proof }, pair, now);
-}
+  function storedProof(row, now) {
+    const item = JSON.parse(row.proof);
+    const proof = portable ? portable.verifyItem(item, 'state', now) : checkedProof(item, pair ?? row.pair);
+    const first = proof.expired ?? proof.conflict[0];
+    ensure(samePost(first, row) && Buffer.from(first.digest, 'base64url').equals(row.digest));
+    if (proof.expired) ensure(row.state === 'expired' && first.expiresAt <= now);
+    else ensure(row.state === 'conflict');
+    return proof;
+  }
 
-export function stateProof(sql, previous, change, state, pair, now) {
-  if (state === 'expired') return change.proof ?? { expired: toHead(change.record) };
-  if (state !== 'conflict') return null;
-  if (change.proof?.conflict) return change.proof;
-  // Two competing signed bodies become two heads. Do not keep either text.
-  const prior = previous.state === 'expired'
-    ? previousProof(sql, previous, pair, now).expired
-    : toHead(checkedRecord(previous, pair));
-  const other = change.proof?.expired ?? toHead(change.record);
-  // The first head must correspond to the digest persisted in entries.
-  return { conflict: [other, prior] };
+  function previousProof(sql, row, now) {
+    const stored = sql('SELECT proof FROM snapshots WHERE slot=?').get(row.slot);
+    ensure(stored?.proof);
+    return storedProof({ ...row, proof: stored.proof }, now);
+  }
+
+  function stateProof(sql, previous, change, state, now) {
+    if (state === 'expired') return change.proof ?? { expired: head(change.record) };
+    if (state !== 'conflict') return null;
+    if (change.proof?.conflict) return change.proof;
+    // Two competing signed bodies become two heads. Do not keep either text.
+    const prior = previous.state === 'expired'
+      ? previousProof(sql, previous, now).expired
+      : head(check(previous));
+    const other = change.proof?.expired ?? head(change.record);
+    // The first head must correspond to the digest persisted in entries.
+    return { conflict: [other, prior] };
+  }
+
+  function exportItem(row, now) {
+    if (row.state === 'conflict' || row.state === 'expired') return storedProof(row, now);
+    const record = check(row);
+    // The bounded expiration sweep may not yet have reached this row.
+    if (row.deadline !== null && row.deadline <= now) return { expired: head(record) };
+    return { record };
+  }
+
+  return { check, previousProof, stateProof, exportItem };
 }
 
 // One live index entry per post, even across many versions. Moving it to
@@ -127,15 +144,47 @@ export function snapshot(sql, slot, state, proof) {
     .run(slot, lane, next.issued, proof ? JSON.stringify(proof) : null);
 }
 
-function exportItem(row, pair, now) {
-  if (row.state === 'conflict' || row.state === 'expired') return storedProof(row, pair, now);
-  const record = checkedRecord(row, pair);
-  // The bounded expiration sweep may not yet have reached this row.
-  if (row.deadline !== null && row.deadline <= now) return { expired: toHead(record) };
-  return { record };
+// The receiver alone knows which turn ends a page. Never derive a checkpoint
+// from the prefix length: snapshots can move across lanes and leave gaps.
+export function mergeTurn(store, apply, items, lane, request, save) {
+  input(laneName(lane) && !types.isProxy(items) && Array.isArray(items)
+    && Object.getPrototypeOf(items) === Array.prototype && items.length >= 1 && items.length <= 4
+    && Reflect.ownKeys(items).length === items.length + 1);
+  const end = request === undefined ? null : parseCheckpoint(request);
+  if (end) input(end.lane === lane && end.epoch !== null && end.after > 0);
+
+  const failure = store.transaction(true, (sql, catalog) => {
+    // A rejected item must not undo a prior withdrawal. Roll back just that
+    // item (including its expiry sweep) and commit the prefix before failing.
+    // If SQLite aborts the transaction itself, rollback/commit errors escape.
+    const steps = items.length + (end ? 1 : 0);
+    for (let i = 0; i < steps; i++) {
+      if (i) sql('SAVEPOINT replica').run();
+      try {
+        if (i === items.length) save(sql, end);
+        else {
+          const entry = Object.getOwnPropertyDescriptor(items, i);
+          input(entry?.enumerable && Object.hasOwn(entry, 'value'));
+          apply(sql, catalog, entry.value, lane);
+        }
+      } catch (error) {
+        if (!i) throw error;
+        sql('ROLLBACK TO replica').run();
+        sql('RELEASE replica').run();
+        return { error };
+      }
+      if (i) sql('RELEASE replica').run();
+    }
+  });
+  if (failure) throw failure.error;
 }
 
-export function replication({ store, pair, transact, merge }) {
+function saveProgress(sql, { lane, epoch, after }) {
+  const result = sql('UPDATE lanes SET epoch=?,after=? WHERE lane=?').run(epoch, after, lane);
+  ensure(result.changes === 1);
+}
+
+export function replication({ store, evidence, transact, merge, applyReplica }) {
   function changes(request) {
     return protect(() => {
       fields(request, ['lane', 'after', 'limit']);
@@ -149,7 +198,7 @@ export function replication({ store, pair, transact, merge }) {
         if (more) rows.pop();
         const items = rows.map(row => {
           ensure((lane === 'withdraw') === (row.state === 'withdrawn'));
-          return exportItem(row, pair ?? row.pair, now);
+          return evidence.exportItem(row, now);
         });
         return { epoch: store.epoch, lane, next: rows.at(-1)?.position ?? after, more, items };
       });
@@ -169,15 +218,16 @@ export function replication({ store, pair, transact, merge }) {
 
   function checkpoint(request) {
     return protect(() => {
-      const { lane, epoch, after } = parseCheckpoint(request);
-      store.transaction(true, sql => {
-        const result = sql('UPDATE lanes SET epoch=?,after=? WHERE lane=?').run(epoch, after, lane);
-        ensure(result.changes === 1);
-      });
+      const value = parseCheckpoint(request);
+      store.transaction(true, sql => saveProgress(sql, value));
     });
   }
 
-  return { changes, merge, progress, checkpoint };
+  function mergeBatch(items, lane, request) {
+    return protect(() => mergeTurn(store, applyReplica, items, lane, request, saveProgress));
+  }
+
+  return { changes, merge, progress, checkpoint, ...(applyReplica ? { mergeBatch } : {}) };
 }
 
 export function parseCheckpoint(request) {

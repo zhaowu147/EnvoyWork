@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import test from 'node:test';
 import { createOwner } from '../../core/index.mjs';
+import { bucket } from '../actions.mjs';
 import { createGateway } from '../index.mjs';
+import { createMerge } from '../merge.mjs';
+import { fail, limitOf } from '../wire.mjs';
 import { local, received, unused } from './local.mjs';
 
 const enabled = {
@@ -157,4 +160,233 @@ test('the first deadline never slides or absorbs arrivals after the timer is due
   t.mock.timers.tick(50);
   await Promise.all([third.reply, fourth.reply]);
   assert.equal(reads, 3);
+});
+
+test('sparse rounds shorten, probe again after a miss and recover a slower overlap', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  function tick(ms) {
+    now += ms;
+    t.mock.timers.tick(ms);
+  }
+  const keys = keysForOwner()('same');
+  const charges = [];
+  let reads = 0;
+  const merge = createMerge({ read() { reads++; return missing; } }, { listening: true });
+  const send = () => merge.enqueue(keys, new EventEmitter(), count => charges.push(count));
+
+  async function isolated(ms) {
+    const before = reads;
+    const request = send();
+    tick(ms - 1);
+    assert.equal(reads, before);
+    tick(1);
+    assert.equal(reads, before + 1);
+    assert.deepEqual(await request, [missing]);
+  }
+
+  for (let i = 0; i < 3; i++) await isolated(50);
+  for (let i = 0; i < 15; i++) await isolated(2);
+  await isolated(50);
+  for (let i = 0; i < 15; i++) await isolated(2);
+  assert.deepEqual(charges, Array(34).fill(1));
+
+  const first = send();
+  tick(49);
+  const second = send();
+  assert.equal(reads, 34);
+  tick(1);
+  assert.equal(reads, 35);
+  await Promise.all([first, second]);
+  assert.deepEqual(charges.slice(-2), [1, 0]);
+  for (let i = 0; i < 3; i++) await isolated(50);
+  await isolated(2);
+});
+
+test('disjoint rounds back off to a bounded probe and still catch a duplicate at 49 ms', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  function tick(ms) {
+    now += ms;
+    t.mock.timers.tick(ms);
+  }
+
+  const keys = keysForOwner();
+  let reads = 0;
+  const merge = createMerge({ read() { reads++; return missing; } }, { listening: true });
+  async function quiet(rounds, ms) {
+    for (let i = 0; i < rounds; i++) {
+      const before = reads;
+      const request = merge.enqueue(keys(before), new EventEmitter(), count => assert.equal(count, 1));
+      tick(ms - 1);
+      assert.equal(reads, before);
+      tick(1);
+      assert.equal(reads, before + 1);
+      await request;
+    }
+  }
+
+  await quiet(3, 50);
+  for (const interval of [16, 16, 32, 64, 128]) {
+    await quiet(interval - 1, 2);
+    await quiet(1, 50);
+  }
+  await quiet(127, 2);
+
+  // A disconnected probe must leave the next caller a full opportunity.
+  const closed = new EventEmitter();
+  const gone = assert.rejects(merge.enqueue(keys('gone'), closed, assert.fail), /UNAVAILABLE/);
+  tick(25);
+  closed.emit('close');
+  await gone;
+  assert.equal(closed.listenerCount('close'), 0);
+  const before = reads;
+  const charges = [];
+  const send = () => merge.enqueue(keys('shared'), new EventEmitter(), cost => charges.push(cost));
+  const first = send();
+  tick(49);
+  const second = send();
+  assert.equal(reads, before);
+  tick(1);
+  assert.equal(reads, before + 1);
+  assert.deepEqual(charges, [1, 0]);
+  await Promise.all([first, second]);
+
+  // An overlap resets even the longest interval to the initial schedule.
+  await quiet(3, 50);
+  for (let i = 0; i < 2; i++) {
+    await quiet(15, 2);
+    await quiet(1, 50);
+  }
+
+  // Local read pressure also resets the cadence after the early probes.
+  const debit = bucket(240);
+  debit(240, 'read');
+  const blocked = merge.enqueue(keys('denied'), new EventEmitter(), count => debit(count, 'read'));
+  tick(2);
+  await assert.rejects(blocked, { code: 'CAPACITY' });
+  await quiet(3, 50);
+  await quiet(15, 2);
+  await quiet(1, 50);
+});
+
+test('refused and disconnected overlaps cannot prolong a short cycle or pay for a late arrival', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keys = keysForOwner();
+  const reads = [];
+  const charges = [];
+  const merge = createMerge({
+    read({ id }) { reads.push(id); return missing; },
+  }, { listening: true });
+  const otherOwner = keysForOwner();
+  const send = input => merge.enqueue(input, new EventEmitter(), count => charges.push(count));
+  for (const id of ['a', 'b', 'c']) {
+    // Equal IDs at different addresses are disjoint even in one round.
+    const requests = [send(keys(id)), send(otherOwner(id))];
+    t.mock.timers.tick(50);
+    await Promise.all(requests);
+  }
+  assert.deepEqual(reads, ['a', 'a', 'b', 'b', 'c', 'c']);
+  const kept = send(keys('d'));
+  const closed = new EventEmitter();
+  const gone = assert.rejects(merge.enqueue(keys('d'), closed, assert.fail), /UNAVAILABLE/);
+  closed.emit('close');
+  const denied = assert.rejects(merge.enqueue(keys('d', 'e'), new EventEmitter(), count => {
+    assert.equal(count, 1);
+    throw new Error('CAPACITY');
+  }), /CAPACITY/);
+
+  now += 2; // Input can arrive before the overdue short timer runs.
+  const late = send(keys('d'));
+  assert.deepEqual(reads.slice(6), ['d']);
+  t.mock.timers.tick(2);
+  assert.deepEqual(reads.slice(6), ['d', 'd']);
+  await Promise.all([kept, gone, denied, late]);
+  assert.deepEqual(charges, Array(8).fill(1));
+});
+
+test('a read-budget refusal restores the next three quiet windows even without an admission', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keys = keysForOwner();
+  for (const mixed of [false, true]) {
+    const debit = bucket(240);
+    const charges = [];
+    const reads = [];
+    const merge = createMerge({
+      read({ id }) { reads.push(id); return missing; },
+    }, { listening: true });
+    const send = (...ids) => merge.enqueue(keys(...ids), new EventEmitter(), count => {
+      charges.push(count);
+      debit(count, 'read', 8);
+    });
+    async function quiet(ms) {
+      const before = reads.length;
+      const request = send('single');
+      t.mock.timers.tick(ms - 1);
+      assert.equal(reads.length, before);
+      t.mock.timers.tick(1);
+      assert.equal(reads.length, before + 1);
+      assert.deepEqual(await request, [missing]);
+    }
+
+    // Freeze refill independently of the timers. Leave eight reserved tokens
+    // plus one spendable token only in the mixed round.
+    debit(mixed ? 228 : 229, 'read');
+    for (let i = 0; i < 3; i++) await quiet(50);
+    const denied = assert.rejects(send('a', 'b'), error =>
+      error.code === 'CAPACITY' && limitOf(error) === 'read');
+    const accepted = mixed && send('a');
+    t.mock.timers.tick(1);
+    assert.deepEqual(charges, [1, 1, 1]);
+    t.mock.timers.tick(1);
+    assert.deepEqual(charges, mixed ? [1, 1, 1, 2, 1] : [1, 1, 1, 2]);
+    await denied;
+    if (mixed) assert.deepEqual(await accepted, [missing]);
+    assert.deepEqual(reads.slice(3), mixed ? ['a'] : []);
+    debit(8, 'read');
+    assert.throws(() => debit(1, 'read'), { code: 'CAPACITY' });
+
+    now += 1000;
+    for (let i = 0; i < 3; i++) await quiet(50);
+    await quiet(2);
+    assert.equal(charges.length, reads.length + 1);
+  }
+});
+
+test('unrelated debit errors and even a tagged backend failure cannot trigger pressure recovery', async t => {
+  t.mock.method(performance, 'now', () => 1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keys = keysForOwner();
+  let reads = 0;
+  const merge = createMerge({
+    read({ id }) {
+      if (id === 'backend') fail('CAPACITY', 'read');
+      reads++;
+      return missing;
+    },
+  }, { listening: true });
+  const send = (id, charge = () => {}) => merge.enqueue(keys(id), new EventEmitter(), charge);
+  for (let i = 0; i < 3; i++) {
+    const request = send('warm');
+    t.mock.timers.tick(50);
+    await request;
+  }
+  const rejected = [
+    assert.rejects(send('unmarked', () => fail('CAPACITY')), { code: 'CAPACITY' }),
+    assert.rejects(send('other', () => fail('CAPACITY', 'search')), { code: 'CAPACITY' }),
+    assert.rejects(send('failure', () => fail('UNAVAILABLE')), { code: 'UNAVAILABLE' }),
+    assert.rejects(send('backend'), { code: 'CAPACITY' }),
+  ];
+  t.mock.timers.tick(2);
+  await Promise.all(rejected);
+  const next = send('next');
+  t.mock.timers.tick(2);
+  assert.equal(reads, 4);
+  assert.deepEqual(await next, [missing]);
 });

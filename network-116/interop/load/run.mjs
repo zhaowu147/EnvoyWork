@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runClock } from './clock.mjs';
 import { runtime } from './catalog.mjs';
+import { isolateCpu } from './isolation.mjs';
 import { prepareClients, readersPerGroup } from './readers.mjs';
 import { diskBytes, sampleResources, startServices } from './services.mjs';
 
@@ -42,7 +43,7 @@ function options() {
     'single-read-reserve': { type: 'string' },
     'index-share': { type: 'string' }, 'origin-share': { type: 'string' },
     posts: { type: 'string', default: '10' }, keys: { type: 'string', default: 'hot' },
-    g2: { type: 'boolean' }, g3: { type: 'boolean' },
+    g2: { type: 'boolean' }, g3: { type: 'boolean' }, 'isolate-cpu': { type: 'boolean' },
   } });
   assert.equal(new Set(tokens.map(t => t.name)).size, tokens.length);
   assert.ok(!values.g2 || !values.g3);
@@ -70,16 +71,22 @@ function options() {
   input.keys = values.keys;
   if (values.g2) input.g2 = true;
   if (values.g3) input.g3 = true;
+  if (values['isolate-cpu']) {
+    assert.ok(input.g3);
+    input.isolateCpu = true;
+  }
   return input;
 }
 
 async function drive(root, config) {
   await using stack = new AsyncDisposableStack();
   const setup = performance.now();
+  report.stage = 'isolation';
+  const isolation = config.isolateCpu ? isolateCpu(report) : undefined;
   report.stage = 'runtime';
   const kit = await runtime(root, config);
   report.stage = 'startup';
-  const { sites, catalogs } = await startServices(root, config, stack, controller, kit);
+  const { sites, catalogs } = await startServices(root, config, stack, controller, kit, isolation?.spawnService);
   report.sites = sites.map(site => site.metrics);
   report.stage = 'prepare';
   const clients = await prepareClients(root, sites, catalogs, stack, kit.api, config, controller.signal);
@@ -88,6 +95,7 @@ async function drive(root, config) {
   report.readersPerGroup = readersPerGroup;
   const usage = report.servers = { samples: 0, missed: 0 };
   await sampleResources(sites, usage);
+  isolation?.sample(sites);
   let sample;
   const interval = setInterval(() => {
     sample ??= sampleResources(sites, usage).finally(() => { sample = null; });
@@ -105,6 +113,7 @@ async function drive(root, config) {
       busyPercent: Math.round(performance.eventLoopUtilization(busy).utilization * 1000) / 10,
       peakRssKiB: process.resourceUsage().maxRSS,
     };
+    isolation?.sample(sites);
     await sample;
     await sampleResources(sites, usage);
     report.diskBytes.after = diskBytes(root, sites.length);

@@ -31,7 +31,13 @@ Each candidate must carry its original `pair`. Recompute the pair ID from the ca
 
 Operators send `{lane,after,limit}` to `POST /v6/changes` at an approved source. Process `withdraw` before `state`. Start each lane at `after=0` and use a `limit` of 1–32. The response is `{epoch,lane,next,more,items}`. The `epoch` contains 16–128 ASCII letters, digits, underscores or hyphens. The `lane` must match the request. Use nonnegative safe integers for `after` and `next` and a boolean for `more`. A nonempty page requires `next > after`. An empty page requires `next = after` and `more:false`.
 
-Once caught up, only a `withdraw` request may add `wait:{epoch,state}` carrying the change database epoch and the current `state` position. A change in either lane ends the wait early. Wait at most 6 seconds, then fetch `state` again.
+Once both lanes are caught up, send a single `Prefer: wait=30` header only on `POST /v6/changes` with `lane:"withdraw"` and `wait:{epoch,state}`. Use the change database epoch and the current `state` position. Keep `after` at the withdrawal position. The header changes no JSON fields, cursors or signatures. It cannot enable waiting on its own or make an invalid request valid.
+
+An upgraded gateway may hold this request for up to 30 seconds. An older gateway can ignore the header. An absent, repeated, combined or unsupported preference keeps the 6-second ceiling for a valid wait, so older receivers retain their 7.5-second deadline. Either endpoint can revert independently without changing data or keys.
+
+Return promptly for a backlog, a changed epoch or a full pool. Share one probe across at most eight waiting requests. A change in either lane ends the wait early. Even after an empty reply, drain withdrawals before fetching `state` again. Keep one request in flight per link, bound queues and back off independently on failures. On reconnect, resume from durable progress. A timer alone never advances a checkpoint.
+
+Allow 31.5 seconds including transport for a receiver requesting the longer wait. Keep the 1.5-second deadline for direct requests. Extend the gateway socket timeout only for a validated, admitted long wait. Keep header and body limits unchanged, allow enough response time at proxies and release the slot on disconnect or shutdown. Local indexing and `/v3/changes` keep their existing timing. The idle limit gives no guarantee of network-wide delivery time.
 
 Each item has exactly one field as shown below. Verify the author's signature under the paired-directory rules. A node signature cannot substitute for it. Different items may come from different pairs.
 

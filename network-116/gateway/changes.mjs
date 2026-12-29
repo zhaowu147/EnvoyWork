@@ -1,6 +1,6 @@
 // Only signed public state leaves this HTTP endpoint. There is no peer selector,
 // search request, checkpoint mutation or MCP tool on this path.
-import { verifyMeshItem } from '../core/mesh.mjs';
+import { MESH_WAIT_MS, MESH_WAIT_PREFERENCE, verifyMeshItem } from '../core/mesh.mjs';
 import { bucket, fields } from './actions.mjs';
 import { fail } from './wire.mjs';
 
@@ -9,7 +9,23 @@ const probeMs = 150;
 const validEpoch = value => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 const sequence = value => Number.isSafeInteger(value) && value >= 0;
 
-function validBatch(batch, { lane, after, limit }, pair) {
+// A pipelined response owns the socket only after earlier replies finish.
+// Never leave a deferred timeout change on a response that already woke up.
+function extendWaitTimeout(res) {
+  let previous;
+  function extend(socket) {
+    previous = socket.timeout ?? 0;
+    socket.setTimeout(MESH_WAIT_MS + 1500);
+  }
+  if (res.socket) extend(res.socket);
+  else res.once('socket', extend);
+  return () => {
+    res.off('socket', extend);
+    if (res.socket && !res.socket.destroyed) res.socket.setTimeout(previous);
+  };
+}
+
+function validBatch(batch, { lane, after, limit }, pair, verifyItem) {
   if (!fields(batch, ['epoch', 'lane', 'next', 'more', 'items'])) return false;
   const { epoch, next, more, items } = batch;
   if (!validEpoch(epoch) || batch.lane !== lane || !sequence(next) || typeof more !== 'boolean'
@@ -18,19 +34,19 @@ function validBatch(batch, { lane, after, limit }, pair) {
   if (next <= after) return false;
   const now = Date.now();
   for (const item of items) {
-    const { record, expired, conflict } = verifyMeshItem(item, lane, now);
+    const { record, expired, conflict } = verifyItem(item, lane, now);
     const identity = record?.body ?? expired ?? conflict[0];
     if (pair && identity.pair !== pair) return false;
   }
   return true;
 }
 
-export function createChanges(directory, pair) {
+export function createChanges(directory, pair, { verifyItem = verifyMeshItem, reason = 'meshChanges' } = {}) {
   if (typeof directory.changes !== 'function') throw new TypeError('INVALID_DIRECTORY');
   const withdraw = bucket(32);
   const state = bucket(32);
   const mesh = pair === undefined;
-  const waitMs = mesh ? 6000 : 3000;
+  const defaultWaitMs = mesh ? 6000 : 3000;
   const waiters = new Set();
   let interval;
 
@@ -43,7 +59,7 @@ export function createChanges(directory, pair) {
       fail(error?.code === 'INVALID_INPUT' ? error.code : 'UNAVAILABLE');
     }
     try {
-      if (validBatch(result, input, pair)) return result;
+      if (validBatch(result, input, pair, verifyItem)) return result;
     } catch {
       // Bad evidence is a local service failure, not a rejection of the caller's cursor.
     }
@@ -72,11 +88,15 @@ export function createChanges(directory, pair) {
   }
 
   function waitForChange(res, after, { epoch, state }) {
+    const prefer = mesh && res.req.headersDistinct.prefer;
+    const extended = prefer?.length === 1 && prefer[0] === MESH_WAIT_PREFERENCE;
     return new Promise((resolve, reject) => {
-      const waiter = { after, epoch, state, finish };
+      const waiter = { after, epoch, state, finish, res };
+      const restore = extended ? extendWaitTimeout(res) : undefined;
       function finish(changed = false, error) {
         clearTimeout(timer);
         res.off('close', finish);
+        restore?.();
         waiters.delete(waiter);
         if (interval && !waiters.size) {
           clearInterval(interval);
@@ -87,7 +107,7 @@ export function createChanges(directory, pair) {
       }
       // Cover a withdrawal between the final index probe and timeout.
       // A paired directory already wakes synchronously on submission.
-      const timer = setTimeout(() => finish(mesh), waitMs);
+      const timer = setTimeout(() => finish(mesh), extended ? MESH_WAIT_MS : defaultWaitMs);
       res.once('close', finish);
       waiters.add(waiter);
       if (mesh && !interval) interval = setInterval(probe, probeMs);
@@ -103,7 +123,7 @@ export function createChanges(directory, pair) {
         || !validEpoch(wait.epoch) || !sequence(wait.state))) fail('INVALID_INPUT');
 
     const charge = lane === 'withdraw' ? withdraw : state;
-    charge(1, mesh ? 'meshChanges' : 'changes');
+    charge(1, mesh ? reason : 'changes');
     const cursor = { lane, after, limit };
     const first = batch(cursor);
     if (!wait || first.items.length || wait.epoch !== first.epoch
@@ -121,7 +141,10 @@ export function createChanges(directory, pair) {
     for (const waiter of waiters) waiter.finish(true);
   }
   function cancel() {
-    for (const waiter of waiters) waiter.finish();
+    for (const { res, finish } of waiters) {
+      if (mesh && !res.destroyed) res.setHeader('Connection', 'close');
+      finish();
+    }
   }
   return { poll, wake, cancel };
 }

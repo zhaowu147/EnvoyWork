@@ -12,9 +12,19 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { isolatedRuntime } from '../../test/runtime.mjs';
 
-// The original core and witness transport still run unchanged. The complete
-// G5/G6 assistant tar is separately pinned and exercised by ops/check-g6.mjs.
+// The complete G5/G6 assistant tar is separately pinned and exercised by
+// ops/check-g6.mjs. Also check the exact changes since the English edition.
 const g6Shared = 'ee1ac8ce259012ef6197f480e265017b7a3cc5d71f395ffeda408b452af7e69d';
+const meshWaitChanges = {
+  'core/mesh.mjs': {
+    current: '31bcf33e88a0b6686046fb826ecd8e68a1303463c84e1bee1de8e868bd313605',
+    previous: 'acb8d313d283fafb2f0b82674047b3512a47b4b7d9ce8d58d3f92a930b24bfd4',
+  },
+  'core/mesh.md': {
+    current: '0d017fceaa24ea508fac4d6764dd66174d7dd9fde8e3739192a6160b10ca62dd',
+    previous: 'ac08b9e87bfec0b1196c95a87b9cf60d5df6ce6fa163965085a61570f04e9490',
+  },
+};
 // The pre-translation edition changed five guides since G6. Product stage
 // two also translated witness.md. Verify BOTH earlier complete fingerprints
 // after allowing only the exact reviewed English lines at the same paths.
@@ -52,17 +62,27 @@ const revisedGuides = {
   },
 };
 
+function restoreEdition(lines, revisions, edition) {
+  const restored = lines.slice();
+  for (const [path, hashes] of Object.entries(revisions)) {
+    const index = lines.indexOf(hashes.current + '  ' + path);
+    assert.notEqual(index, -1, 'missing or changed shared file: ' + path);
+    restored[index] = hashes[edition] + '  ' + path;
+  }
+  return restored;
+}
+
 function checkG6Shared(lines) {
-  // G7 added only these two display files to the assistant's shared set.
-  const shared = lines.filter(line => /  (core|transport)\//.test(line)
-    && !/  core\/display\.(md|mjs)$/.test(line));
+  // Only these four shared files postdate the historical manifest. Require
+  // exactly one of each in the verified package before comparing G6 bytes.
+  const additions = ['core/display.md', 'core/display.mjs', 'core/portable.md', 'core/portable.mjs'];
+  const entries = lines.filter(line => /  (core|transport)\//.test(line));
+  const added = entries.filter(line => /^[a-f0-9]{64}  core\/(display|portable)\.(md|mjs)$/.test(line));
+  assert.deepEqual(added.map(line => line.split('  ')[1]), additions);
+  const shared = entries.filter(line => !added.includes(line));
+  const english = restoreEdition(shared, meshWaitChanges, 'previous');
   for (const [edition, expected] of [['stageOne', stageOneShared], ['g6', g6Shared]]) {
-    const historical = shared.slice();
-    for (const [path, hashes] of Object.entries(revisedGuides)) {
-      const index = shared.indexOf(hashes.current + '  ' + path);
-      assert.notEqual(index, -1, 'missing or changed guide: ' + path);
-      historical[index] = hashes[edition] + '  ' + path;
-    }
+    const historical = restoreEdition(english, revisedGuides, edition);
     assert.equal(createHash('sha256').update(historical.join('\n') + '\n').digest('hex'), expected);
   }
 }

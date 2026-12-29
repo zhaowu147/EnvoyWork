@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { verifyHead, verifyPost } from '../../core/index.mjs';
+import { verifyPortable } from '../../core/portable.mjs';
 
 const maxHeads = 16_384;
 
@@ -32,6 +33,16 @@ export function matches(body, words) {
 // the bodies. At capacity refuse new identifiers instead of dropping a known
 // withdrawal or allowing an older signed record back in.
 export function createHistory(pair, heads = new Map()) {
+  return historyFor(pair, heads, verifyPost);
+}
+
+// Portable versions share one owner/ID namespace across approved indexes.
+// Its evidence never participates in standalone or paired decisions.
+export function createPortableHistory() {
+  return historyFor(undefined, new Map(), verifyPortable);
+}
+
+function historyFor(pair, heads, verify) {
   // A joined reader may share one bounded map across independent groups
   // and fresh connections. A post ID is meaningful only inside its group.
   const headKey = (owner, id) => digest([pair ?? null, owner, id]);
@@ -49,7 +60,7 @@ export function createHistory(pair, heads = new Map()) {
   function inspectRead(record, expected, report) {
     let body;
     try {
-      body = verifyPost(record);
+      body = verify(record);
     } catch {
       return null;
     }
@@ -86,6 +97,7 @@ export function createHistory(pair, heads = new Map()) {
     // A valid newer version supersedes the old one even if it no longer matches.
     if (!head || version > head.version) {
       head = { version, fingerprint, blocked: false };
+      if (verify === verifyPortable) head.expiresAt = body.expiresAt;
       heads.set(key, head);
     } else if (head.fingerprint !== fingerprint) {
       head.blocked = 'conflict';

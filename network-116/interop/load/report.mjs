@@ -38,10 +38,37 @@ function pages(row, family) {
   return { ...totals, missed, partialLimited, completePercent };
 }
 
+function isolation(row, sites) {
+  check(row.status === 'verified' && Array.isArray(row.allowedCpus)
+    && row.allowedCpus.length >= 2 && row.allowedCpus.length <= 1024);
+  const allowedCpus = row.allowedCpus.map((n, i) => {
+    check(count(n, 65535) > (row.allowedCpus[i - 1] ?? -1));
+    return n;
+  });
+  function side(sample, cpus) {
+    check(sample.samples === 2 && Array.isArray(sample.cpus) && sample.cpus.length === cpus.length
+      && cpus.every((n, i) => sample.cpus[i] === n));
+    return { cpus, samples: 2, cpuMs: count(sample.cpuMs) };
+  }
+  const driver = side(row.driver, allowedCpus.slice(0, 1));
+  const servers = side(row.servers, allowedCpus.slice(1));
+  const perSite = row.servers.bySiteCpuMs;
+  check(Array.isArray(perSite) && perSite.length === sites);
+  servers.bySiteCpuMs = perSite.map(n => count(n));
+  check(sum(servers.bySiteCpuMs) === servers.cpuMs);
+  const ticksPerSecond = count(row.ticksPerSecond, 1_000_000);
+  check(ticksPerSecond);
+  return { status: 'verified', allowedCpus, driver, servers, ticksPerSecond };
+}
+
 function g3(report, out) {
   const groups = count(report.config.groups, 3);
   const { sites, byIndex, byGroup, activity, config, queries } = report;
   check(groups && sites.length === groups * 2 && byIndex.length === groups && byGroup.length === groups);
+  if (Object.hasOwn(config, 'isolateCpu') || Object.hasOwn(report, 'isolation')) {
+    check(config.isolateCpu === true);
+    out.isolation = isolation(report.isolation, sites.length);
+  }
   const total = tally(queries, g3Fields);
   out.byIndex = byIndex.map(row => tally(row, g3Fields));
   out.byGroup = byGroup.map(row => tally(row, g3Fields));

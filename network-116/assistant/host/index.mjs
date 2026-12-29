@@ -3,6 +3,7 @@ import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { types } from 'node:util';
 import { createOwner, isId, isOwner, signPost } from '../../core/index.mjs';
 import { signLetter } from '../../core/mail.mjs';
+import { signPortable } from '../../core/portable.mjs';
 import { encode, ensure, maxRows, openStore, origin, protect } from './store.mjs';
 
 function digest(node, id, revision, payload) {
@@ -95,6 +96,21 @@ function attach(store) {
     return protect(() => store.transaction(false, operation));
   }
 
+  function signPublic(body, signer) {
+    return read(sql => {
+      const pair = loadOwner(sql, known);
+      ensure(pair, 'NO_OWNER');
+      ensure(body && !types.isProxy(body), 'INVALID_RECORD');
+      const expiry = Object.getOwnPropertyDescriptor(body, 'expiresAt')?.value;
+      ensure(typeof expiry !== 'number' || expiry > Date.now(), 'INVALID_RECORD');
+      try {
+        return signer(body, pair.privateKey);
+      } catch {
+        ensure(false, 'INVALID_RECORD');
+      }
+    });
+  }
+
   return Object.freeze({
     identity() {
       known = read(sql => loadOwner(sql, known)?.owner);
@@ -106,18 +122,10 @@ function attach(store) {
       return known;
     },
     sign(body) {
-      return read(sql => {
-        const pair = loadOwner(sql, known);
-        ensure(pair, 'NO_OWNER');
-        ensure(body && !types.isProxy(body), 'INVALID_RECORD');
-        const expiry = Object.getOwnPropertyDescriptor(body, 'expiresAt')?.value;
-        ensure(typeof expiry !== 'number' || expiry > Date.now(), 'INVALID_RECORD');
-        try {
-          return signPost(body, pair.privateKey);
-        } catch {
-          ensure(false, 'INVALID_RECORD');
-        }
-      });
+      return signPublic(body, signPost);
+    },
+    signPortable(body) {
+      return signPublic(body, signPortable);
     },
     signLetter(body) {
       return read(sql => {

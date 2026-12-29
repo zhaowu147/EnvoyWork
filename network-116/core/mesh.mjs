@@ -6,6 +6,10 @@ import {
   authenticate, copyFields, field, invalid, isOwner, origin, positive, requireObject, signBytes,
 } from './wire.mjs';
 
+// Only for a caught-up neighbor's withdrawal poll on POST /v6/changes.
+export const MESH_WAIT_MS = 30_000;
+export const MESH_WAIT_PREFERENCE = `wait=${MESH_WAIT_MS / 1000}`;
+
 const domain = 'envoywork.discovery.116.mesh.card\n';
 const keys = ['at', 'epoch', 'key', 'mailKey', 'neighbors', 'node', 'peer', 'until', 'v'];
 const epochPattern = /^[A-Za-z0-9_-]{21}[AQgw]$/;

@@ -1,18 +1,17 @@
 // EnvoyWork 116, one local public directory. No device registry, account,
 // delivery or trade service participates in reads or writes.
 import { randomBytes, randomInt } from 'node:crypto';
-import { isId, isOwner, toHead } from '../core/index.mjs';
+import { isId, isOwner } from '../core/index.mjs';
 import { guardedWrites, witnessPin } from './guard.mjs';
 import { createPeopleSearch } from './people.mjs';
 import {
-  checkedRecord, decodeItem, previousProof, replication, snapshot, stateProof, validPair,
+  decodeItem, recordEvidence, replication, snapshot, validPair,
 } from './replication.mjs';
 import { fields, grams, input, parseSearch, searchPage } from './search.mjs';
 import {
-  activeLimit, checkReserve, ensure, openStore, pageUsage, pressure, protect, refuse, retainedLimit,
+  activeLimit, checkNewId, checkReserve, ensure, openStore, pageUsage, pressure, protect, refuse, retainedLimit,
 } from './storage.mjs';
 
-const reservedWithdrawals = 8192;
 const maxPerOwner = 256;
 const expiryBatch = 8;
 
@@ -21,19 +20,19 @@ function lookup(sql, owner, id, group) {
   return sql('SELECT * FROM entries WHERE owner=? AND id=?').get(owner, id);
 }
 
-function readRecord(sql, { owner, id }, now, pair) {
+function readRecord(sql, { owner, id }, now, evidence) {
   const row = lookup(sql, owner, id);
   if (!row) return { status: 'missing', record: null };
   if (row.state === 'conflict') return { status: 'conflict', record: null };
   if (row.state === 'expired' || (row.deadline !== null && row.deadline <= now)) {
     return { status: 'expired', record: null };
   }
-  return { status: row.state, record: checkedRecord(row, pair) };
+  return { status: row.state, record: evidence.check(row) };
 }
 
 // As in network/src/store.mjs, expiry is enforced even beyond the bounded
 // cleanup batch. Persist the observed clock floor before releasing the lock.
-function expire(sql, catalog, now, submitter, pair) {
+function expire(sql, catalog, now, submitter, feed) {
   const due = sql(`SELECT * FROM entries
     WHERE state='active' AND deadline IS NOT NULL AND deadline<=?
     ORDER BY deadline LIMIT ?`).all(now, expiryBatch);
@@ -48,7 +47,7 @@ function expire(sql, catalog, now, submitter, pair) {
   }
   for (const row of due) {
     const { slot } = row;
-    if (pair || row.pair) snapshot(sql, slot, 'expired', { expired: toHead(checkedRecord(row, pair)) });
+    if (feed) snapshot(sql, slot, 'expired', feed.exportItem(row, now));
     sql('DELETE FROM hits WHERE rowid=?').run(slot);
     sql("UPDATE entries SET state='expired', deadline=NULL, payload=NULL WHERE slot=?").run(slot);
   }
@@ -67,8 +66,7 @@ function nextSlot(sql) {
 }
 
 function admit(sql, catalog, previous, owner, state, guardNew) {
-  const reserved = state === 'withdrawn' ? reservedWithdrawals : 0;
-  if (!previous && catalog.retained >= retainedLimit + reserved) refuse('CAPACITY');
+  if (!previous) checkNewId(catalog.retained, state);
   // Existing entries can always shrink to a withdrawal or a conflict.
   if (previous && (state === 'withdrawn' || state === 'conflict')) return;
   if (state === 'active' && previous?.state !== 'active') {
@@ -83,22 +81,22 @@ function admit(sql, catalog, previous, owner, state, guardNew) {
   }
 }
 
-// A peer sends a verified current state, not a sequence of direct edits.
-// Both paths share the same decision, index, quota and persistence logic.
-function decide(previous, change, now, remote) {
+// Both a peer and a portable author can supply the current state after a gap.
+// Only replicas may silently ignore a stale write.
+function decide(previous, change, now, remote, portable) {
   const { source, proof, digest } = change;
   const { action, version, expiresAt } = source;
   const withdrawing = action === 'withdraw';
+  const allowGaps = remote || portable;
   if (proof?.expired && expiresAt > now) refuse('INVALID_RECORD');
 
   if (previous?.state === 'withdrawn') {
-    if (remote) return withdrawing && version > previous.version ? 'withdrawn' : 'retry';
-    if (withdrawing && version === previous.version) return 'retry';
+    if (allowGaps && withdrawing && version > previous.version) return 'withdrawn';
+    if (remote || (withdrawing && version === previous.version)) return 'retry';
     refuse('CONFLICT');
   }
-  // A verified withdrawal from the peer ends the identifier even when its
-  // version is below a competing publication or the original never arrived.
-  if (remote && withdrawing) return 'withdrawn';
+  // A withdrawal ends the ID even when a later publication arrived first.
+  if (allowGaps && withdrawing) return 'withdrawn';
   if (previous && version === previous.version) {
     if (withdrawing) return 'withdrawn';
     if (previous.state === 'conflict') {
@@ -108,9 +106,11 @@ function decide(previous, change, now, remote) {
     if (proof?.conflict || !digest.equals(previous.digest)) return 'conflict';
     return 'retry';
   }
-  if (remote) {
-    if (previous && version < previous.version) return 'retry';
-  } else {
+  if (previous && version < previous.version) {
+    if (remote) return 'retry';
+    refuse('CONFLICT');
+  }
+  if (!allowGaps) {
     const expected = (previous?.version ?? 0) + 1;
     if (version !== expected || (!previous && withdrawing)) refuse('CONFLICT');
   }
@@ -119,19 +119,19 @@ function decide(previous, change, now, remote) {
   return expiresAt !== null && expiresAt <= now ? 'expired' : 'active';
 }
 
-function planChange(sql, catalog, now, change, { remote, mesh, storeGuard }) {
+function planChange(sql, catalog, now, change, { remote, mesh, portable, storeGuard, evidence }) {
   const { owner, id, pair } = change.source;
   const previous = lookup(sql, owner, id, mesh ? pair : undefined);
-  const state = decide(previous, change, now, remote);
+  const state = decide(previous, change, now, remote, portable);
   if (state === 'retry') {
-    if (previous.payload !== null) checkedRecord(previous, pair);
-    else if (pair) previousProof(sql, previous, pair, now);
+    if (previous.payload !== null) evidence.check(previous);
+    else if (pair || portable) evidence.previousProof(sql, previous, now);
     return { state };
   }
 
   admit(sql, catalog, previous, owner, state, storeGuard && !remote);
   if (catalog.revision >= Number.MAX_SAFE_INTEGER) refuse('CAPACITY');
-  const proof = pair && stateProof(sql, previous, change, state, pair, now);
+  const proof = (pair || portable) && evidence.stateProof(sql, previous, change, state, now);
   return { state, proof, previous };
 }
 
@@ -172,14 +172,14 @@ function applyChange(sql, catalog, now, change, options) {
   if (state === 'expired') catalog.floor = now;
   sql('UPDATE catalog SET active=?,retained=?,revision=?,floor=? WHERE singleton=1')
     .run(catalog.active, catalog.retained, catalog.revision, catalog.floor);
-  if (pair) snapshot(sql, slot, state, proof);
+  if (pair || options.portable) snapshot(sql, slot, state, proof);
   if (state === 'active' || state === 'expired' || (!previous && state === 'conflict')) checkReserve(sql);
   return state;
 }
 
-export function catalogOptions(options, mesh = false) {
+export function catalogOptions(options, index = false) {
   const allowed = ['path', 'existing', 'storeGuard', 'sessionLimit'];
-  if (!mesh) allowed.push('pair', 'witness');
+  if (!index) allowed.push('pair', 'witness');
   fields(options, allowed);
   input(Object.hasOwn(options, 'path'));
   const existing = Object.hasOwn(options, 'existing') ? options.existing : false;
@@ -199,17 +199,21 @@ export function openDirectory(options) {
       input(pair !== undefined);
       settings.witness = witnessPin(options.witness);
     }
-    const store = openStore(options.path, pair, false, settings.existing, settings.witness);
-    return attachCatalog(store, pair, settings);
+    const store = openStore(options.path, { pair, existing: settings.existing, witness: settings.witness });
+    return attachCatalog(store, { ...settings, pair });
   });
 }
 
-// Only openMeshIndex supplies the multi-group verifier. It never exposes
-// submit or read: a cached candidate cannot vouch for the current original.
-export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }, decodeMesh) {
+// Only legacy mesh entries use the pair as a third key column. Portable
+// indexes share the catalog and feed without inventing a group identity.
+export function attachCatalog(store, { pair, storeGuard, sessionLimit, witness, decodeIndex, portable }) {
   try {
-    const mesh = Boolean(store.nodeKey);
-    ensure(mesh === (typeof decodeMesh === 'function'));
+    const mesh = store.index === 'mesh';
+    ensure(Boolean(store.nodeKey) === (typeof decodeIndex === 'function'));
+    ensure((store.index === 'portable') === Boolean(portable));
+    const evidence = recordEvidence(pair, portable);
+    const feedEvidence = store.epoch ? evidence : undefined;
+    const rules = { mesh, portable: Boolean(portable), storeGuard, evidence };
     const cursorKey = randomBytes(32);
     const peopleEpoch = randomBytes(16).toString('base64url');
     let peopleSearch = createPeopleSearch(peopleEpoch, pair, sessionLimit);
@@ -219,7 +223,7 @@ export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }
     function transact(operation) {
       return store.transaction(false, (sql, catalog) => {
         const now = Math.max(Date.now(), catalog.floor);
-        const cleaned = expire(sql, catalog, now, null, pair);
+        const cleaned = expire(sql, catalog, now, null, feedEvidence);
         return operation(sql, catalog, now, cleaned);
       });
     }
@@ -229,18 +233,28 @@ export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }
         const now = Math.max(Date.now(), catalog.floor);
         // Independent deadline maintenance is bounded to one batch per
         // submission. The proposed change itself is never written here.
-        expire(sql, catalog, now, change.source.owner, pair);
-        return planChange(sql, catalog, now, change, { remote, mesh, storeGuard }).proof;
+        expire(sql, catalog, now, change.source.owner, feedEvidence);
+        return planChange(sql, catalog, now, change, { ...rules, remote }).proof;
       });
+    }
+
+    function apply(sql, catalog, change, now, remote) {
+      if (!witness) expire(sql, catalog, now, change.source.owner, feedEvidence);
+      return applyChange(sql, catalog, now, change, { ...rules, remote });
+    }
+
+    function applyReplica(sql, catalog, item, lane) {
+      const now = Math.max(Date.now(), catalog.floor);
+      const change = decodeIndex ? decodeIndex(item, now) : decodeItem(item, pair);
+      if ((change.source.action === 'withdraw') !== (lane === 'withdraw')) refuse('INVALID_RECORD');
+      apply(sql, catalog, change, now, true);
     }
 
     function write(item, remote) {
       const { state, source } = store.transaction(true, (sql, catalog) => {
         const now = Math.max(Date.now(), catalog.floor);
-        const change = mesh ? decodeMesh(item, now) : item;
-        if (!witness) expire(sql, catalog, now, change.source.owner, pair);
-        const state = applyChange(sql, catalog, now, change, { remote, mesh, storeGuard });
-        return { state, source: change.source };
+        const change = remote && decodeIndex ? decodeIndex(item, now) : item;
+        return { state: apply(sql, catalog, change, now, remote), source: change.source };
       });
       if (remote) return;
       // Commit the suspension before returning a conflict to the author.
@@ -250,18 +264,18 @@ export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }
     }
 
     function submit(record) {
-      return protect(() => write(decodeItem({ record }, pair), false));
+      return protect(() => write(decodeItem({ record }, pair, portable?.verify), false));
     }
 
     function merge(item) {
-      return protect(() => write(mesh ? item : decodeItem(item, pair), true));
+      return protect(() => write(decodeIndex ? item : decodeItem(item, pair), true));
     }
 
     function read(key) {
       return protect(() => {
         fields(key, ['owner', 'id']);
         input(Object.hasOwn(key, 'owner') && Object.hasOwn(key, 'id') && isOwner(key.owner) && isId(key.id));
-        return transact((sql, catalog, now) => readRecord(sql, key, now, pair));
+        return transact((sql, catalog, now) => readRecord(sql, key, now, evidence));
       });
     }
 
@@ -281,10 +295,12 @@ export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }
     function search(request) {
       return protect(() => {
         const query = parseSearch(request);
-        if (query.mode === 'people') return findPeople(query);
+        if (query.mode === 'people') {
+          input(!portable);
+          return findPeople(query);
+        }
         return transact((sql, catalog, now) =>
-          searchPage(sql, cursorKey, query, now, catalog.revision,
-            (row, record) => checkedRecord(row, pair, record)));
+          searchPage(sql, cursorKey, query, now, catalog.revision, evidence.check));
       });
     }
 
@@ -321,9 +337,12 @@ export function attachCatalog(store, pair, { storeGuard, sessionLimit, witness }
     }
 
     const common = { search, close, peopleEpoch, usage };
-    const feed = replication({ store, pair, transact, merge });
+    const feed = replication({
+      store, evidence, transact, merge, applyReplica: pair && !witness ? applyReplica : undefined,
+    });
     if (storeGuard) timer = setTimeout(maintain, 1000).unref();
-    if (mesh) return { ...common, merge, changes: feed.changes };
+    if (portable) return { ...common, submit, read, merge, changes: feed.changes, applyReplica };
+    if (mesh) return { ...common, merge, changes: feed.changes, applyReplica };
     if (witness) {
       const guarded = guardedWrites(pair, witness, prepare, write);
       return Object.freeze({ ...common, read, ...feed, ...guarded, witness });

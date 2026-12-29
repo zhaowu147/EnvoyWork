@@ -2,13 +2,13 @@
 import { signCard, verifyMeshItem } from '../core/mesh.mjs';
 import { field, origin, requireObject } from '../core/wire.mjs';
 import { attachCatalog, catalogOptions } from './index.mjs';
-import { parseCheckpoint, verifiedChange } from './replication.mjs';
+import { mergeTurn, parseCheckpoint, verifiedChange } from './replication.mjs';
 import { input } from './search.mjs';
 import { ensure, openStore, protect, refuse } from './storage.mjs';
 
 const maxPositions = 128;
 
-function decodeMesh(item, now) {
+export function decodeIndex(item, now, verifyItem = verifyMeshItem) {
   try {
     // Plain data only, including the discriminator used to select the lane.
     requireObject(item);
@@ -20,7 +20,7 @@ function decodeMesh(item, now) {
       requireObject(body);
       if (field(body, 'action') === 'withdraw') lane = 'withdraw';
     }
-    return verifiedChange(verifyMeshItem(item, lane, now));
+    return verifiedChange(verifyItem(item, lane, now));
   } catch {
     refuse('INVALID_RECORD');
   }
@@ -35,7 +35,7 @@ function position(sql, node, lane) {
   return { epoch, after };
 }
 
-function positions(store) {
+function positions(store, applyReplica) {
   function progress(node, lane) {
     return protect(() => {
       input(origin(node) && (lane === 'withdraw' || lane === 'state'));
@@ -43,43 +43,61 @@ function positions(store) {
     });
   }
 
+  function save(sql, node, { lane, epoch, after }) {
+    const saved = position(sql, node, lane);
+    if (saved.epoch === epoch && saved.after === after) return;
+    if (epoch === null) {
+      sql('DELETE FROM sources WHERE node=? AND lane=?').run(node, lane);
+      return;
+    }
+    if (saved.epoch === null) {
+      if (sql('SELECT count(*) AS n FROM sources').get().n >= maxPositions) refuse('CAPACITY');
+      sql('INSERT INTO sources VALUES(?,?,?,?)').run(node, lane, epoch, after);
+    } else {
+      sql('UPDATE sources SET epoch=?,after=? WHERE node=? AND lane=?').run(epoch, after, node, lane);
+    }
+  }
+
   function checkpoint(node, request) {
     return protect(() => {
       input(origin(node));
-      const { lane, epoch, after } = parseCheckpoint(request);
-      store.transaction(true, sql => {
-        const saved = position(sql, node, lane);
-        if (saved.epoch === epoch && saved.after === after) return;
-        if (epoch === null) {
-          sql('DELETE FROM sources WHERE node=? AND lane=?').run(node, lane);
-          return;
-        }
-        if (saved.epoch === null) {
-          if (sql('SELECT count(*) AS n FROM sources').get().n >= maxPositions) refuse('CAPACITY');
-          sql('INSERT INTO sources VALUES(?,?,?,?)').run(node, lane, epoch, after);
-        } else {
-          sql('UPDATE sources SET epoch=?,after=? WHERE node=? AND lane=?').run(epoch, after, node, lane);
-        }
-      });
+      const value = parseCheckpoint(request);
+      store.transaction(true, sql => save(sql, node, value));
     });
   }
-  return { progress, checkpoint };
+
+  function mergeBatch(node, items, lane, request) {
+    return protect(() => {
+      input(origin(node));
+      mergeTurn(store, applyReplica, items, lane, request, (sql, value) => save(sql, node, value));
+    });
+  }
+
+  return { progress, checkpoint, mergeBatch };
+}
+
+// Both index formats have their own signing identity and per-source positions.
+export function nodeIndex(store, { applyReplica, ...catalog }) {
+  function sign(body) {
+    return protect(() => store.transaction(false, (_sql, _catalog, privateKey) => {
+      try {
+        const card = signCard(body, privateKey);
+        if (store.index === 'portable') {
+          ensure(card.body.peer === null && card.body.mailKey === null && card.body.epoch === catalog.peopleEpoch);
+        }
+        return card;
+      } catch {
+        refuse('INVALID_RECORD');
+      }
+    }));
+  }
+  return Object.freeze({ key: store.nodeKey, signCard: sign, ...catalog, ...positions(store, applyReplica) });
 }
 
 export function openMeshIndex(options) {
   return protect(() => {
     const settings = catalogOptions(options, true);
-    const store = openStore(options.path, undefined, true, settings.existing);
-    const catalog = attachCatalog(store, undefined, settings, decodeMesh);
-    function sign(body) {
-      return protect(() => store.transaction(false, (_sql, _catalog, privateKey) => {
-        try {
-          return signCard(body, privateKey);
-        } catch {
-          refuse('INVALID_RECORD');
-        }
-      }));
-    }
-    return Object.freeze({ key: store.nodeKey, signCard: sign, ...catalog, ...positions(store) });
+    const store = openStore(options.path, { index: 'mesh', existing: settings.existing });
+    return nodeIndex(store, attachCatalog(store, { ...settings, decodeIndex }));
   });
 }

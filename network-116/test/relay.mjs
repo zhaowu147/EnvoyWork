@@ -1,6 +1,22 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
+import { MESH_WAIT_MS, MESH_WAIT_PREFERENCE } from '../core/mesh.mjs';
+
+const indexChanges = path => path === '/v6/changes' || path === '/v11/changes';
+
+function longMeshWait(req, body) {
+  const prefer = req.headersDistinct.prefer;
+  if (req.method !== 'POST' || !indexChanges(req.url) ||
+      prefer?.length !== 1 || prefer[0] !== MESH_WAIT_PREFERENCE) return false;
+  try {
+    const { lane, wait } = JSON.parse(body);
+    return lane === 'withdraw' && typeof wait?.epoch === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(wait.epoch)
+      && Number.isSafeInteger(wait.state) && wait.state >= 0;
+  } catch {
+    return false;
+  }
+}
 
 // Local integration fixture only. Buffer one bounded request per connection
 // to count even offline submissions. Preserve original bytes on both legs.
@@ -19,7 +35,7 @@ export async function openRelay(t, { privateText } = {}) {
   let pauseChanges = false;
   const counts = {
     searches: 0, reads: 0, changes: 0, entries: 0, waiting: 0, wakes: 0,
-    meshSearches: 0, meshChanges: 0,
+    meshSearches: 0, meshChanges: 0, portableChanges: 0, portableWaiting: 0,
   };
   const mail = { reserve: 0, put: 0, pull: 0, ack: 0, discard: 0, status: 0, leaks: 0 };
   let loseReceipt = false;
@@ -52,6 +68,7 @@ export async function openRelay(t, { privateText } = {}) {
     if (req.url === '/v1/search' || tool === 'search') counts.searches++;
     if (req.url === '/v6/search' || tool === 'meshSearch') counts.meshSearches++;
     if (req.url === '/v6/changes') counts.meshChanges++;
+    if (req.url === '/v11/changes') counts.portableChanges++;
     if (req.url === '/v1/read' || tool === 'read') counts.reads++;
     if (req.method === 'GET') counts.entries++;
     if (req.url === '/v3/changes') {
@@ -99,8 +116,16 @@ export async function openRelay(t, { privateText } = {}) {
       response.pipe(res);
     });
     upstream.on('error', () => res.destroy());
-    // A caught-up mesh connection can wait six seconds for either lane.
-    upstream.setTimeout(req.url === '/v6/changes' ? 8_000 : 5_000, () => upstream.destroy());
+    let timeout = indexChanges(req.url) ? 8_000 : 5_000;
+    if (longMeshWait(req, body)) {
+      if (req.url === '/v11/changes') {
+        counts.portableWaiting++;
+        res.once('close', () => { counts.portableWaiting--; });
+      }
+      timeout = MESH_WAIT_MS + 2_000;
+      res.setTimeout(timeout + 1_000);
+    }
+    upstream.setTimeout(timeout, () => upstream.destroy());
     res.on('close', () => upstream.destroy());
     if (submit) forwarded++;
     upstream.end(body);

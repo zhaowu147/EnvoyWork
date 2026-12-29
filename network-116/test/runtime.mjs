@@ -20,6 +20,8 @@ const assistantPath = /^assistant\/(?:README\.md|index\.mjs|(?:connection|host|f
 // and clients cannot include the witness database or listener.
 const witnessShared = new Set(['core/witness.md', 'core/witness.mjs', 'transport/witness.mjs']);
 const displayShared = new Set(['core/display.md', 'core/display.mjs']);
+const portableShared = new Set(['core/portable.md', 'core/portable.mjs']);
+const portableClient = new Set(['assistant/portable/README.md', 'assistant/portable/index.mjs']);
 const witnessService = new Set([
   'witness/README.md', 'witness/server.mjs', 'witness/service.mjs', 'witness/store.mjs',
   // G6 is operator-only, including its protocol and documentation.
@@ -57,7 +59,7 @@ function stage(root, role) {
   const lines = [];
   for (const file of approved.toSorted()) {
     if (!sharedPath.test(file) && !witnessShared.has(file) && !displayShared.has(file)
-        && (assistant || !witnessService.has(file))) {
+        && !portableShared.has(file) && !(assistant ? portableClient : witnessService).has(file)) {
       assert.match(file, assistant ? assistantPath : serverPath);
     }
     assert.doesNotMatch(file, /test|fixture|secret|sample|backup|measure/);

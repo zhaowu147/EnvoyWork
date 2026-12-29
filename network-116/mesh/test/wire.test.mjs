@@ -33,8 +33,10 @@ test('a waiting withdrawal carries the raw generation and both positions; empty 
 test('nonwaiting peers recover after refusing wait and repeated early empty responses slow down', async t => {
   const f = await server(t);
   let refused = 0;
+  const preferences = [];
   f.answer = (input, res) => {
     const page = f.source.changes(input);
+    preferences.push(res.req.headersDistinct.prefer);
     if (!input.wait) return page;
     refused++;
     res.writeHead(400).end();
@@ -47,7 +49,37 @@ test('nonwaiting peers recover after refusing wait and repeated early empty resp
   await sleep(900);
   assert.ok(f.source.calls.length - calls <= 8);
   assert.equal(refused, 1);
+  assert.deepEqual(preferences.filter(Boolean), [['wait=30']]);
+  assert.ok(f.source.calls.slice(3).every(input => !input.wait));
   assert.equal(f.index.writes.length, 3);
+});
+
+test('a partial wait reply cannot extend the 31.5-second deadline or advance either cursor', async t => {
+  const f = await server(t);
+  f.source.withdraw.push(item('first', 'withdraw'));
+  f.source.state.push(item('second'));
+  let started, closed, extra;
+  t.after(() => clearTimeout(extra));
+  f.answer = (input, res) => {
+    const page = f.source.changes(input);
+    if (!input.wait || started) return page;
+    started = performance.now();
+    res.once('close', () => { closed = performance.now(); });
+    res.write('{');
+    extra = setTimeout(() => res.write(' '), 10_000);
+  };
+  const worker = f.start();
+  await until(() => !!started);
+  await until(() => !!closed, 34_000);
+  assert.ok(closed - started >= 31_000 && closed - started < 34_000);
+  assert.equal(f.index.progress(f.node, 'withdraw').after, 1);
+  assert.equal(f.index.progress(f.node, 'state').after, 1);
+  assert.equal(f.index.writes.length, 2);
+  f.source.withdraw.push(item('new', 'withdraw'));
+  await until(() => f.index.progress(f.node, 'withdraw').after === 2);
+  assert.deepEqual(f.source.calls[3], { lane: 'withdraw', after: 1, limit: 32 });
+  assert.equal(worker.stats().failures, 1);
+  t.diagnostic('stalled wait disconnected after ' + (closed - started).toFixed(1) + ' ms');
 });
 
 test('a bad or expired card, wrong capability or redirect cannot authorize any changes', async t => {
@@ -122,9 +154,14 @@ test('oversize, redirects, duplicate members, broken JSON or mixed lanes cannot 
 
 test('ordinary timeout recovers from the same cursor; stopping a stalled response does not wait for a timer', async t => {
   const f = await server(t);
+  let directElapsed;
   f.answer = (input, res) => {
     const page = f.source.changes(input);
     if (f.source.calls.length === 1 || input.wait) {
+      if (!input.wait) {
+        const started = performance.now();
+        res.once('close', () => { directElapsed = performance.now() - started; });
+      }
       res.writeHead(200);
       res.write('{');
       return;
@@ -133,6 +170,7 @@ test('ordinary timeout recovers from the same cursor; stopping a stalled respons
   };
   const worker = f.start();
   await until(() => f.source.calls.some(input => input.wait));
+  assert.ok(directElapsed >= 1400 && directElapsed < 2500);
   assert.equal(worker.stats().failures, 1);
   assert.equal(f.source.calls[1].after, 0);
   assert.ok(!f.source.calls[1].wait);

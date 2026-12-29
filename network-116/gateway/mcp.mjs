@@ -193,6 +193,10 @@ export async function handleMcp(res, message, version, run, site) {
       if (result && site.info.batchRead) {
         result.instructions += ' For readBatch use tools/list params._meta {"envoywork.com/batchRead":1}.';
       }
+      if (result && site.portable) {
+        result.instructions += ' Portable public posts use HTTP only. Check ' + site.info.node
+          + '/v11/info and the separate rules in describe. Local observations can lag. No contact.';
+      }
       break;
     case 'ping':
       if (!fields(params, ['_meta'])) return badParams();

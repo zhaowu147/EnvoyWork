@@ -7,6 +7,7 @@ import { copyFileSync, lstatSync, mkdirSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { FILES } from '../../ops/files.mjs';
+import { forwardTimeout, socketTimeoutMs } from '../mesh-timeout.mjs';
 
 const loopback = '127.0.0.1';
 
@@ -56,7 +57,7 @@ async function relay(stack, signal) {
     if (!port || signal.aborted || res.destroyed) return res.destroy();
     const upstream = request({
       hostname: loopback, port, method: req.method, path: req.url, headers: req.headers,
-      agent: false, signal: AbortSignal.timeout(9_000),
+      agent: false, signal: AbortSignal.timeout(forwardTimeout(req, res, body)),
     }, response => {
       response.on('error', () => res.destroy());
       res.writeHead(response.statusCode, response.headers);
@@ -69,7 +70,7 @@ async function relay(stack, signal) {
 
   const server = createServer((req, res) => forward(req, res).catch(() => res.destroy()));
   server.maxConnections = 32;
-  server.setTimeout(10_000);
+  server.setTimeout(socketTimeoutMs);
   server.listen(0, loopback);
   await once(server, 'listening');
   stack.defer(() => new Promise(resolve => {
