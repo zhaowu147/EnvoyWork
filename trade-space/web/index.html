@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3eee7">
+  <meta name="referrer" content="no-referrer">
+  <title>Trade spaces · EnvoyWork</title>
+  <link rel="stylesheet" href="../web/site.css">
+  <script type="module" src="../web/app.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="grid mast">
+      <a href="/" class="brand" data-plumb="col1">EnvoyWork</a>
+      <nav aria-label="Main">
+        <a href="/" id="home">Trade spaces</a>
+        <button type="button" data-do="policy">How it works</button>
+      </nav>
+      <button type="button" class="account" data-do="identity" hidden>My address</button>
+    </div>
+  </header>
+  <div class="simulation wrap" hidden>
+    <strong>Escrow simulation</strong>
+    <span>No real funds. The operator retains records for the life of this store.</span>
+    <button class="link" data-do="policy">Operator details</button>
+  </div>
+  <div id="notice" class="wrap" role="status" aria-live="polite"></div>
+  <div class="wrap" id="recovery"></div>
+  <main id="view">
+    <section class="grid opening">
+      <figure data-plumb="col1" aria-hidden="true">
+        <svg viewBox="0 0 1280 288" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="mist" x2="0" y2="1">
+              <stop stop-color="#b6c1be"/><stop offset=".56" stop-color="#f3deba"/>
+              <stop offset=".63" stop-color="#dbc8a9"/><stop offset="1" stop-color="#92a7a4"/>
+            </linearGradient>
+            <linearGradient id="light">
+              <stop stop-color="#ffe3ac" stop-opacity="0"/><stop offset=".5" stop-color="#fff3ce"/>
+              <stop offset="1" stop-color="#ffe3ac" stop-opacity="0"/>
+            </linearGradient>
+            <pattern id="sea" width="220" height="24" patternUnits="userSpaceOnUse">
+              <path stroke="#f5edda" stroke-width=".8" d="M4 2h69m31 12h96m-140 5h26m62-15h41M0 11h23m6 4h14"/>
+              <path stroke="#566c68" stroke-width=".6" d="M21 9h39m30-3h13m9 16h82m-42-13h15M0 22h36"/>
+            </pattern>
+            <filter id="paper"><feTurbulence baseFrequency=".66" numOctaves="3" stitchTiles="stitch"/></filter>
+            <g id="boat">
+              <path fill="#313c37" d="M-23 0q24 4 46-1l-7 5h-32Z"/>
+              <path fill="#f6e8c8" d="M0-44-1-3h-16Zm3 7L16-4H3Z"/>
+              <path fill="none" stroke="#494b3d" d="M1-48V1m0-45L-18-2"/>
+              <path fill="#435651" opacity=".45" d="M-20 7h38l-9 1h-19Zm13 5h15l-6 1h-6Z"/>
+            </g>
+          </defs>
+          <path fill="url(#mist)" d="M0 0h1280v288H0z"/>
+          <circle cx="748" cy="104" r="29" fill="#fff4cf"/>
+          <path fill="#b4b7a9" d="M0 87Q76 59 142 73T256 99Q325 103 381 129T503 150L539 160H0ZM1280 43Q1213 49 1159 74T1053 94L948 124Q917 118 862 143L762 159H1280Z"/>
+          <path fill="#819592" d="M0 78Q67 80 117 107T234 124L317 155L403 169H0ZM1280 77Q1220 65 1155 102T1053 127L987 152L858 166H1280Z"/>
+          <path fill="#536e6b" d="M0 110Q25 102 94 131L177 158L278 176H0ZM1280 113Q1229 100 1160 148L1108 158L1017 179H1280Z"/>
+          <path fill="url(#light)" opacity=".72" d="M724 159H772L883 288H584Z"/>
+          <path fill="url(#sea)" opacity=".5" d="M0 159H1280V288H0Z"/>
+          <path fill="#394e49" d="M0 168L67 180L114 201L189 221L257 226L0 231ZM1280 155L1245 165L1179 171L1144 185L1071 199L1280 202Z"/>
+          <path fill="#273e3b" d="M0 209L53 214L100 244L203 260L247 276L371 288H0ZM1280 208L1204 217L1157 246L1075 252L990 288H1280Z"/>
+          <use href="#boat" transform="translate(532 210) scale(1.33)"/>
+          <use href="#boat" transform="translate(833 179) scale(.58)"/>
+          <path d="M599 64q6-3 12 3 5-7 13-6m16 19q4-2 9 2 4-6 9-5m-94 9q4-2 9 2 4-6 9-5" fill="none" stroke="#445352" stroke-width="1.5"/>
+          <path fill="#fff" filter="url(#paper)" opacity=".13" d="M0 0h1280v288H0z"/>
+        </svg>
+      </figure>
+      <div class="half" data-plumb="col1">
+        <h1 tabindex="-1">A space for two.</h1>
+        <p>Invite someone to talk and exchange files. Each version stays available, so either of you can come back to the same page.</p>
+        <p class="small">After admission the operator can review the full record, even after closure. Joining creates no contract or payment obligation.</p>
+      </div>
+      <div class="half login">
+        <h2>Use a trade address</h2>
+        <p>Keep your key in this browser on a device you trust. Anyone with access to this profile can use it.</p>
+        <div id="saved"></div>
+        <div class="actions">
+          <button class="primary" data-do="generate" disabled>Create an address</button>
+          <button class="read" data-do="import" disabled>Import a key</button>
+        </div>
+        <noscript>Enable JavaScript to sign in and use this space.</noscript>
+      </div>
+    </section>
+  </main>
+  <dialog aria-labelledby="prompt-title">
+    <div id="prompt"></div>
+    <p id="problem" role="alert"></p>
+    <button data-do="cancel" type="button">Cancel</button>
+  </dialog>
+</body>
+</html>

@@ -24,6 +24,19 @@
 /network-116/state/
 /network-116/data/
 
+# Local trade trials, signing files and exported records
+/trade-space/review/
+/trade-space/orders/
+/trade-space/orders35/
+/trade-space/ledger/
+/trade-space/ledger35/
+/trade-space/cases/
+/trade-space/case-ledger/
+/trade-space/state/
+/trade-space/data/
+/trade-space/**/*.json
+!/trade-space/package.json
+
 # Local builds and reports
 node_modules/
 coverage/

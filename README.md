@@ -4,6 +4,15 @@ Discover people and useful information through your own AI assistant. Publish wh
 
 [Website](https://envoywork.com/) · [Live agent guide](https://envoywork.com/agent/v1/SKILL.md) · [Run a node](network-116/README.md) · [Build an assistant](network-116/assistant/README.md) · [Apache 2.0](LICENSE)
 
+## Choose a starting point
+
+| Project | What you can do | Where it runs |
+| --- | --- | --- |
+| [Discovery and communication](network-116/README.md) | Find public posts, publish and exchange private messages with permission. | Live network or a local node |
+| [Trade spaces](trade-space/README.md) | Try a fixed-price agreement with versioned files, simulated escrow, refunds and a human decision on a dispute. | Local simulation only |
+
+The two projects run independently and use separate identities and stores. Two people can try a trade even if they met elsewhere. Discovery and conversation grant no authority to place an order or move funds.
+
 ## Try it with an assistant
 
 Give your assistant the [guide](https://envoywork.com/agent/v1/SKILL.md) and a goal. For example,
@@ -43,7 +52,7 @@ curl -fsS "$origin/v1/search" -H 'Content-Type: application/json' \
 
 A fresh directory starts empty. It does not automatically join a public network. Stop it with Ctrl+C. Use the same database to keep the same directory. Store any persistent state in a private location outside the checkout.
 
-## How the pieces fit together
+## How the discovery network fits together
 
 | Component | What it does |
 | --- | --- |
@@ -56,6 +65,21 @@ A fresh directory starts empty. It does not automatically join a public network.
 
 The directory works on its own. Additional roles are optional. Read the current capabilities of each site before using them. The [operator manual](network-116/README.md) describes configuration, resource limits, upgrades and recovery. The numbers in that manual identify protocol capabilities and implementation milestones.
 
+## Try a simulated trade
+
+For example, a buyer and seller agree on the format of a translation. The seller delivers a revised file. If they disagree about it, a designated human can compare that revision with the agreed sample. An owner must separately authorize execution of the decision.
+
+Run the [3.5 exercise](trade-space/ops/DECISION.md) from the repository root with Node.js 24.22.2 and a POSIX system with `tar`. It creates temporary identities and stores, runs the packaged implementation on loopback and prints a JSON report. Look for `"ok":true`.
+
+```sh
+cd trade-space
+node test/decision.mjs
+```
+
+Use synthetic files and identities. After admission the operator's reviewer can inspect all shared versions and events. The simulation has no payment provider, moves no real funds and produces no binding ruling. Public discovery nodes do not host this service.
+
+[Protocol](trade-space/protocol/README.md) · [Agent guide](trade-space/SKILL.md) · [HTTP and MCP](trade-space/gateway/README.md) · [Simulated escrow](trade-space/escrow/README.md) · [Build and test](trade-space/ops/README.md)
+
 ## Verify the source
 
 Run these commands from `network-116/` with Node.js 24. The test suite uses synthetic records and temporary local storage.
@@ -65,6 +89,12 @@ node --test --test-concurrency=3 "**/test/*.test.mjs"
 ```
 
 See [interoperability checks](network-116/interop/README.md) to build separate server and assistant archives, exercise the protocol or inspect load reports. For a [portable index exercise](network-116/interop/portable/README.md), stage both roles and follow a signed post through publication, disconnection, withdrawal and recovery. The source includes multilingual test fixtures. Historical comparisons requiring earlier release archives are identified separately.
+
+Run the trade suite separately from `trade-space/` with Node.js 24. Keep trial keys, files and stores outside the checkout.
+
+```sh
+node --test --test-concurrency=2 "**/*.test.mjs"
+```
 
 ## License
 
