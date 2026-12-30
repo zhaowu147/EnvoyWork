@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="180" viewBox="0 0 1100 180"
+     role="img" aria-labelledby="title description">
+  <title id="title">EnvoyWork</title>
+  <desc id="description">A fine brown sea chart on warm paper. A small boat follows a plotted passage between two headlands.</desc>
+
+  <defs>
+    <path id="south" d="M490 186
+      C524 168 536 175 556 157 Q566 148 582 147
+      L591 142 601 143 Q617 141 628 130 L636 128 641 121
+      Q643 115 654 115 L666 110 671 112 677 109
+      C691 95 706 100 713 104 L712 108 706 109 701 116
+      Q689 124 702 127 L715 127 725 134 736 135
+      C757 129 771 137 774 146 L771 150 761 150
+      Q756 154 766 156 L791 159 799 165 813 165
+      Q828 174 848 172 L865 180 882 185Z"/>
+    <path id="north" d="M744 -6
+      C767 9 788 3 801 12 L818 13 826 19 826 24
+      Q815 27 821 33 L832 36 839 42 853 41 861 47
+      Q869 52 880 49 C893 45 915 47 918 54
+      L913 59 909 68 912 72 926 73 935 69 945 70
+      Q957 75 950 82 L938 86 936 92 941 95 955 94
+      Q970 100 989 86 L995 85 1002 79 1019 77
+      C1033 69 1043 74 1041 80 L1033 88 1036 93
+      Q1044 101 1057 97 L1067 101 1070 110 1082 112 1088 121 1108 127V-6Z"/>
+    <path id="shoal" d="M0 0q5 -4 12 -2l6 -2 5 1 -2 3 -9 3 -9 -1Z"/>
+    <path id="ripples" d="M0 0q6 1 13 0m3 0h2m-13 3h14m4 0h6m-29 3h9"/>
+    <path id="degree" d="M0 -88v5"/>
+    <path id="hatching" d="M0 0l-2 5m5 -6 -3 8m6 -9 -3 10m6 -10 -3 9m6 -8 -3 6m6 -7 -3 10m6 -11 -2 7m5 -7 -2 5"/>
+    <g id="port" fill="#F3EEE7" stroke="#72512D">
+      <circle r="6.5" stroke-width=".85"/>
+      <circle r="3.4" stroke="none" fill="#72512D"/>
+    </g>
+  </defs>
+
+  <rect width="1100" height="180" fill="#F3EEE7"/>
+  <text x="48" y="110" fill="#313131" font-family="Baskerville, 'Baskerville Old Face', 'Times New Roman', Georgia, serif"
+        font-size="58" letter-spacing="6" textLength="430" lengthAdjust="spacing">ENVOYWORK</text>
+
+  <g fill="none" stroke="#72512D" stroke-linejoin="round" stroke-linecap="round">
+    <!-- A few bearings and the graduated edge of a compass circle. -->
+    <g stroke-width=".65" opacity=".36">
+      <path d="M541 115L907 -8M581 58L1009 181M663 -5L951 182M626 165L675 -6"/>
+      <g transform="translate(651 78)">
+        <path d="M-88 0A88 88 0 0 1 88 0M-71 0A71 71 0 0 1 71 0" transform="rotate(-14)"/>
+        <use href="#degree" transform="rotate(-96)"/>
+        <use href="#degree" transform="rotate(-84)"/>
+        <use href="#degree" transform="rotate(-72)"/>
+        <use href="#degree" transform="rotate(-60)"/>
+        <use href="#degree" transform="rotate(-48)"/>
+        <use href="#degree" transform="rotate(-36)"/>
+        <use href="#degree" transform="rotate(-24)"/>
+        <use href="#degree" transform="rotate(24)"/>
+        <use href="#degree" transform="rotate(36)"/>
+        <use href="#degree" transform="rotate(48)"/>
+        <use href="#degree" transform="rotate(60)"/>
+        <use href="#degree" transform="rotate(72)"/>
+      </g>
+    </g>
+    <g transform="translate(651 78) rotate(16)" stroke-width=".85">
+      <circle r="16" opacity=".68"/>
+      <path d="M-26 0H26M0 -31V28M-9 -9L9 9M-9 9L9 -9" opacity=".7"/>
+      <path d="M0 -29L-3 0 0 21 3 0Z" fill="#F3EEE7"/>
+      <path d="M0 -29L-3 0H0ZM0 21V0H3Z" fill="#72512D" stroke="none"/>
+      <circle r="2.2" fill="#F3EEE7"/>
+    </g>
+
+    <!-- Soundings follow the outer edges of the two shores. -->
+    <g stroke-width=".85" opacity=".52">
+      <path d="M493 177C522 161 536 168 553 152S594 142 612 133
+        S625 117 645 112 680 98 693 96Q732 94 710 115
+        C694 130 727 125 734 130S762 123 775 139 761 149 794 155
+        C812 165 827 163 840 167S868 171 894 183"/>
+      <path d="M516 161Q530 160 546 148C562 134 586 138 604 128
+        C626 118 618 112 644 105M658 102Q671 99 684 93
+        C711 82 739 101 719 116Q715 122 738 123T779 135
+        M784 143Q784 150 802 151T844 163L888 172"/>
+      <path d="M715 -6Q739 9 784 12T816 30Q812 36 832 44
+        C850 52 849 47 862 54S901 48 908 56
+        C911 61 887 80 925 80Q937 80 931 86T937 100
+        C963 106 979 101 999 89S1022 85 1029 95 1054 100 1064 110 1088 128 1108 132"/>
+      <path d="M696 -5C744 24 803 8 805 32S824 43 853 58
+        Q864 64 885 60M898 63C884 86 913 83 919 88S917 108 952 109
+        C979 112 999 97 1009 94S1034 109 1053 110
+        M1064 116Q1080 135 1107 140"/>
+    </g>
+
+    <!-- Two land masses, with individual ridgelines and short slope cuts. -->
+    <g fill="#E9E2D9" stroke-width="1.45">
+      <use href="#north"/>
+      <use href="#south"/>
+    </g>
+    <g stroke-width="1" opacity=".82">
+      <path d="M796 -5Q798 4 817 6T835 23C831 38 843 27 854 35
+        S870 44 882 42C901 39 930 42 927 55L918 66
+        Q923 69 938 64T960 78Q963 87 947 89
+        C966 94 977 87 999 74L1029 67Q1055 64 1047 80T1062 91L1078 103 1090 106 1106 117"/>
+      <path d="M831 -5C857 7 832 17 853 25S863 39 889 35
+        C909 33 935 37 935 49S928 59 945 58
+        Q972 60 968 79C989 77 976 66 1019 62
+        C1049 59 1059 52 1057 79Q1054 86 1071 87L1094 100 1108 105"/>
+      <path d="M846 -6Q861 -3 855 10C850 15 861 16 870 24
+        C882 34 898 22 922 30Q946 36 946 49
+        C962 50 982 73 989 59Q998 52 1017 56
+        Q1058 43 1063 60C1069 69 1057 78 1080 79L1106 92"/>
+      <path d="M866 -5C861 9 876 22 890 21S932 17 949 36
+        S967 40 978 51Q994 43 1015 48
+        C1064 28 1076 56 1075 65S1094 64 1111 79"/>
+      <path d="M881 -7Q868 12 891 13C923 13 928 8 955 30
+        S985 37 1006 40L1036 32Q1074 30 1083 53L1108 63"/>
+      <path d="M903 -6C894 12 929 -4 948 15S978 31 1006 32
+        Q1027 20 1052 24C1082 29 1077 44 1106 48"/>
+      <path d="M934 -5C947 2 941 6 974 17S1008 19 1032 15
+        C1060 13 1075 24 1086 32L1106 36M958 -4Q971 12 995 10T1030 7
+        Q1053 3 1073 13T1105 23M1056 -5Q1074 -4 1090 6L1106 10"/>
+      <path d="M523 184Q539 172 556 168L578 154 602 149
+        Q631 148 641 133T679 116Q695 103 702 107
+        C692 115 680 124 700 133L713 132 724 140
+        C742 145 752 133 764 144L754 150Q749 159 783 164T809 172L835 180"/>
+      <path d="M550 186C553 175 567 177 583 163T620 154
+        Q637 151 649 136L666 126Q680 122 684 132
+        C693 144 710 135 721 145S744 144 748 154
+        Q750 167 771 168T809 184"/>
+      <path d="M572 184Q602 159 621 162T648 147C679 120 673 151 699 147
+        S721 153 736 156C746 176 761 171 787 183"/>
+      <path d="M593 185Q609 166 629 171T656 150Q665 144 673 153
+        Q685 157 697 154C719 153 713 165 730 164L742 176 755 182"/>
+      <path d="M625 184Q639 184 654 163T678 162Q686 165 705 162L728 182
+        M649 185Q662 168 678 170T700 168L713 182M661 183L678 178 698 182"/>
+    </g>
+    <g stroke-width=".8" opacity=".72">
+      <use href="#hatching" transform="translate(850 27) rotate(29)"/>
+      <use href="#hatching" transform="translate(879 40) rotate(-6) scale(1.1 .74)"/>
+      <use href="#hatching" transform="translate(973 81) rotate(-34) scale(1.25 .72)"/>
+      <use href="#hatching" transform="translate(1010 71) rotate(-10) scale(1 .55)"/>
+      <use href="#hatching" transform="translate(1060 88) rotate(33)"/>
+      <use href="#hatching" transform="translate(576 151) rotate(-11) scale(1.2 .75)"/>
+      <use href="#hatching" transform="translate(639 129) rotate(-26) scale(1.3 .72)"/>
+      <use href="#hatching" transform="translate(699 137) rotate(13) scale(.9 .7)"/>
+      <use href="#hatching" transform="translate(761 156) rotate(9) scale(1.25 .73)"/>
+      <use href="#shoal" transform="translate(895 131) rotate(-17)" fill="#E9E2D9"/>
+      <use href="#shoal" transform="translate(887 136) scale(.45)"/>
+      <use href="#shoal" transform="translate(1005 106) rotate(13) scale(.55)"/>
+      <use href="#shoal" transform="translate(736 108) rotate(-15) scale(.38)"/>
+      <use href="#ripples" x="554" y="127"/>
+      <use href="#ripples" x="720" y="64"/>
+      <use href="#ripples" x="803" y="126"/>
+      <use href="#ripples" x="928" y="159"/>
+      <use href="#ripples" x="1016" y="141"/>
+    </g>
+
+    <!-- A passage across the channel, interrupted by the vessel. -->
+    <path d="M692 103Q728 78 779 85M817 91Q871 103 918 72"
+          stroke-width="1.65" stroke-dasharray="5 5"/>
+    <use href="#port" x="692" y="103"/>
+    <use href="#port" x="918" y="72"/>
+    <g transform="translate(798 88)" stroke="#5D554C" stroke-width="1.2">
+      <path d="M-15 0Q0 3 16 -1L10 4H-10Z" fill="#5D554C"/>
+      <path d="M1 -1V-24L-5 -22 1 -20M-12 -3L-2 -18V-2Z" fill="#F3EEE7"/>
+      <path d="M4 -19Q11 -12 13 -4L4 -2Z" fill="#DECDB7"/>
+      <path d="M-21 6H7M11 6H18M-13 9H1" stroke-width=".85"/>
+    </g>
+  </g>
+</svg>
